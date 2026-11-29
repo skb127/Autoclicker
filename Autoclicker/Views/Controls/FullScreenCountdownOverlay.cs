@@ -2,13 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Autoclicker.Core;
 using Autoclicker.Platforms.Linux;
 using Autoclicker.Services;
-using Autoclicker.ViewModels;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
@@ -27,17 +28,24 @@ public sealed class FullScreenCountdownOverlay : IDisposable
 {
     private readonly List<Window> _windows;
     private readonly List<TextBlock> _secondsBlocks;
+    private readonly PixelPoint? _focusProxyPosition;
+    private readonly Action _onCancelRequested;
     private readonly ILogger? _logger;
+    private Window? _focusProxy;
     private IDisposable? _keyboardFocusLease;
     private bool _isClosed;
 
     private FullScreenCountdownOverlay(
         List<Window> windows,
         List<TextBlock> secondsBlocks,
+        PixelPoint? focusProxyPosition,
+        Action onCancelRequested,
         ILogger? logger)
     {
         _windows = windows;
         _secondsBlocks = secondsBlocks;
+        _focusProxyPosition = focusProxyPosition;
+        _onCancelRequested = onCancelRequested;
         _logger = logger;
     }
 
@@ -46,38 +54,42 @@ public sealed class FullScreenCountdownOverlay : IDisposable
     /// <list type="bullet">
     /// <item>When <paramref name="singleMonitorTargetOnly"/> is <c>false</c> (Windows / X11), returns all screens.</item>
     /// <item>When <paramref name="singleMonitorTargetOnly"/> is <c>true</c> (Wayland), returns the monitor(s)
-    /// containing at least one coordinate from <paramref name="pattern"/>, falling back to all screens if none match.</item>
+    /// containing at least one coordinate from <paramref name="steps"/>, falling back to all screens if none match.</item>
     /// </list>
     /// </summary>
     internal static IReadOnlyList<ScreenArea> SelectTargetScreenAreas(
         IReadOnlyList<ScreenArea> allScreens,
-        IReadOnlyList<Coordinate> pattern,
+        IReadOnlyList<ClickStep> steps,
         bool singleMonitorTargetOnly)
     {
-        if (allScreens.Count <= 1 || !singleMonitorTargetOnly || pattern.Count == 0)
+        if (allScreens.Count <= 1 || !singleMonitorTargetOnly || steps.Count == 0)
         {
             return allScreens;
         }
 
         var matching = allScreens
-            .Where(screen => pattern.Any(pt => screen.Contains(pt.X, pt.Y)))
+            .Where(screen => steps.Any(step => StepTargetsScreen(step, screen)))
             .ToList();
 
         return matching.Count > 0 ? matching : allScreens;
     }
+
+    private static bool StepTargetsScreen(ClickStep step, ScreenArea screen) =>
+        (step.HasStartCoordinate && screen.Contains(step.X!.Value, step.Y!.Value)) ||
+        (step.Action == ClickActionKind.Drag && step.HasEndCoordinate && screen.Contains(step.EndX!.Value, step.EndY!.Value));
 
     /// <summary>
     /// Creates the full-screen countdown overlay window(s) for the target screen(s).
     /// </summary>
     public static FullScreenCountdownOverlay Create(
         Window? mainWindow,
-        IReadOnlyList<Coordinate> pattern,
+        IReadOnlyList<ClickStep> steps,
         bool singleMonitorTargetOnly,
         Action onCancelRequested,
         ILogger? logger = null)
     {
         var allScreens = GetAvailableScreens(mainWindow);
-        var targetScreens = SelectTargetScreens(allScreens, pattern, singleMonitorTargetOnly);
+        var targetScreens = SelectTargetScreens(allScreens, steps, singleMonitorTargetOnly);
 
         var windows = new List<Window>();
         var secondsBlocks = new List<TextBlock>();
@@ -104,7 +116,8 @@ public sealed class FullScreenCountdownOverlay : IDisposable
             allScreens.Count,
             singleMonitorTargetOnly);
 
-        return new FullScreenCountdownOverlay(windows, secondsBlocks, logger);
+        var focusProxyPosition = X11OverlayWindowHelper.ResolveFocusProxyPosition(targetScreens, mainWindow);
+        return new FullScreenCountdownOverlay(windows, secondsBlocks, focusProxyPosition, onCancelRequested, logger);
     }
 
     public void Show(int initialSeconds)
@@ -113,6 +126,19 @@ public sealed class FullScreenCountdownOverlay : IDisposable
 
         UpdateSeconds(initialSeconds);
 
+        void CancelOnce()
+        {
+            if (!_isClosed)
+            {
+                _onCancelRequested();
+            }
+        }
+
+        _focusProxy ??= X11OverlayWindowHelper.CreateAndShowManagedFocusProxy(
+            _focusProxyPosition,
+            CancelOnce,
+            _logger);
+
         foreach (var window in _windows)
         {
             window.Show();
@@ -120,9 +146,26 @@ public sealed class FullScreenCountdownOverlay : IDisposable
 
         if (_windows.Count > 0)
         {
-            _windows[0].Activate();
-            _windows[0].Focus();
-            _keyboardFocusLease = X11OverlayWindowHelper.AcquireKeyboardFocus(_windows[0], _logger);
+            var primary = _windows[0];
+            // Post at Input priority so overlays are mapped before raising them above the
+            // managed focus-proxy window and assigning X11 input focus.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isClosed) return;
+                if (_focusProxy is not null)
+                {
+                    _keyboardFocusLease ??= X11OverlayWindowHelper.AcquireKeyboardFocus(
+                        _windows,
+                        _focusProxy,
+                        _logger,
+                        onEscapePressed: CancelOnce);
+                }
+                else
+                {
+                    primary.Activate();
+                    primary.Focus();
+                }
+            }, DispatcherPriority.Input);
         }
     }
 
@@ -156,6 +199,20 @@ public sealed class FullScreenCountdownOverlay : IDisposable
                 _logger?.LogWarning(ex, "Failed to close full-screen countdown overlay window");
             }
         }
+
+        if (_focusProxy is not null)
+        {
+            try
+            {
+                _focusProxy.Close();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to close countdown focus-proxy window");
+            }
+
+            _focusProxy = null;
+        }
     }
 
     public void Dispose()
@@ -165,10 +222,10 @@ public sealed class FullScreenCountdownOverlay : IDisposable
 
     private static IReadOnlyList<Screen> SelectTargetScreens(
         IReadOnlyList<Screen> allScreens,
-        IReadOnlyList<Coordinate> pattern,
+        IReadOnlyList<ClickStep> steps,
         bool singleMonitorTargetOnly)
     {
-        if (allScreens.Count <= 1 || !singleMonitorTargetOnly || pattern.Count == 0)
+        if (allScreens.Count <= 1 || !singleMonitorTargetOnly || steps.Count == 0)
         {
             return allScreens;
         }
@@ -182,7 +239,7 @@ public sealed class FullScreenCountdownOverlay : IDisposable
                 s.Bounds.Height))
             .ToList();
 
-        var selectedAreas = SelectTargetScreenAreas(screenAreas, pattern, singleMonitorTargetOnly);
+        var selectedAreas = SelectTargetScreenAreas(screenAreas, steps, singleMonitorTargetOnly);
         if (selectedAreas.Count == allScreens.Count)
         {
             return allScreens;
@@ -351,14 +408,17 @@ public sealed class FullScreenCountdownOverlay : IDisposable
             Dispatcher.UIThread.Post(() => cancelButton.Focus(), DispatcherPriority.Input);
         };
 
-        overlayWindow.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
+        overlayWindow.AddHandler(
+            InputElement.KeyDownEvent,
+            (_, e) =>
             {
-                e.Handled = true;
-                onCancelRequested();
-            }
-        };
+                if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    onCancelRequested();
+                }
+            },
+            RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
 
         return (overlayWindow, secondsText);
     }

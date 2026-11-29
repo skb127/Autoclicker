@@ -1,18 +1,17 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Autoclicker.Services;
-using Autoclicker.ViewModels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Autoclicker.Core;
 
 /// <summary>
-/// Executes individual mouse actions (movement, jitter, click, double-click, hold, and drag)
-/// and runs the start-to-start deadline loop across the configured coordinate pattern.
+/// Executes mixed mouse action steps (movement, jitter, click, double-click, hold, and drag)
+/// with per-step repeat counts and hybrid timing: global start-to-start cadence when
+/// <see cref="ClickStep.DelayAfterMs"/> is 0, or a full post-action delay when greater than 0.
 /// </summary>
 public sealed partial class ClickEngine
 {
@@ -41,22 +40,22 @@ public sealed partial class ClickEngine
     }
 
     /// <summary>
-    /// Runs the autoclicker pattern loop until <paramref name="ct"/> is cancelled or
-    /// the configured number of repetitions is reached.
+    /// Runs the autoclicker step loop until <paramref name="ct"/> is cancelled or
+    /// the configured number of global repetitions is reached.
     /// <para>
-    /// Intervals are scheduled <b>start-to-start</b>: if an action (such as a long hold,
-    /// drag, or human-like movement) takes longer than the sampled interval, the next action
-    /// starts immediately without extra waiting.
+    /// When a step's <see cref="ClickStep.EffectiveDelayAfterMs"/> is 0, timing uses the global
+    /// <b>start-to-start</b> interval. When greater than 0, the engine waits that exact duration
+    /// <b>after</b> completing the step (post-action / end-to-start).
     /// </para>
     /// </summary>
     public async Task RunAsync(
-        IReadOnlyList<Coordinate> pattern,
+        ClickStep[] steps,
         ClickSettings settings,
         CancellationToken ct)
     {
-        if (pattern.Count == 0) return;
+        if (steps.Length == 0) return;
 
-        LogLoopStarted(_logger, settings.Action, settings.Button, pattern.Count, settings.Repetitions);
+        LogLoopStarted(_logger, steps.Length, settings.Repetitions);
 
         var intervalProvider = new IntervalProvider(
             settings.EffectiveMinIntervalMs,
@@ -68,32 +67,43 @@ public sealed partial class ClickEngine
 
         while (!ct.IsCancellationRequested)
         {
-            if (settings.Action == ClickActionKind.Drag)
+            for (int i = 0; i < steps.Length; i++)
             {
-                ct.ThrowIfCancellationRequested();
+                ClickStep step = steps[i];
+                if (!step.HasCompleteCoordinates)
+                {
+                    continue;
+                }
 
-                long actionStartTicks = Stopwatch.GetTimestamp();
-                int intervalMs = intervalProvider.NextIntervalMs();
-                long nextDeadlineTicks = actionStartTicks + PreciseWait.MsToTicks(intervalMs);
-
-                await ExecuteDragSequenceAsync(pattern, settings, ct);
-
-                PreciseWait.Until(nextDeadlineTicks, ct);
-            }
-            else
-            {
-                foreach (var point in pattern)
+                int repeatCount = step.EffectiveRepeatCount;
+                for (int r = 0; r < repeatCount; r++)
                 {
                     ct.ThrowIfCancellationRequested();
 
                     long actionStartTicks = Stopwatch.GetTimestamp();
-                    int intervalMs = intervalProvider.NextIntervalMs();
-                    long nextDeadlineTicks = actionStartTicks + PreciseWait.MsToTicks(intervalMs);
+                    int delayAfterMs = step.EffectiveDelayAfterMs;
+                    long nextDeadlineTicks = delayAfterMs == 0
+                        ? actionStartTicks + PreciseWait.MsToTicks(intervalProvider.NextIntervalMs())
+                        : 0;
 
-                    await ExecutePointActionAsync(point, settings, ct);
+                    if (step.Action == ClickActionKind.Drag)
+                    {
+                        await ExecuteDragStepAsync(step, settings, ct);
+                    }
+                    else
+                    {
+                        await ExecutePointStepAsync(step, settings, ct);
+                    }
 
-                    // Wait until the start-to-start deadline (if the action already exceeded it, Until returns immediately)
-                    PreciseWait.Until(nextDeadlineTicks, ct);
+                    if (delayAfterMs > 0)
+                    {
+                        PreciseWait.ForMs(delayAfterMs, ct);
+                    }
+                    else
+                    {
+                        // Wait until the start-to-start deadline (if the action already exceeded it, Until returns immediately)
+                        PreciseWait.Until(nextDeadlineTicks, ct);
+                    }
                 }
             }
 
@@ -107,59 +117,58 @@ public sealed partial class ClickEngine
         LogLoopCompleted(_logger, completedRepeats);
     }
 
-    private async Task ExecutePointActionAsync(
-        Coordinate point,
+    private async Task ExecutePointStepAsync(
+        ClickStep step,
         ClickSettings settings,
         CancellationToken ct)
     {
         // 1. Apply optional coordinate jitter (+/- JitterPx)
-        var (targetX, targetY) = ApplyJitter(point, settings.JitterPx);
+        var (targetX, targetY) = ApplyJitter(step.X!.Value, step.Y!.Value, settings.JitterPx);
+        MouseButtonKind button = step.EffectiveButton;
 
-        LogPointAction(_logger, settings.Action, settings.Button, targetX, targetY);
+        LogPointAction(_logger, step.Action, button, targetX, targetY);
 
         // 2. Move cursor to target (human trajectory if enabled and starting position is known, otherwise direct jump)
         await MoveCursorAsync(targetX, targetY, settings, ct);
 
         // 3. Execute button action (Click, DoubleClick, or Hold)
-        switch (settings.Action)
+        switch (step.Action)
         {
             case ClickActionKind.Click:
-                await PressAndReleaseAsync(settings.Button, holdMs: 0, ct);
+                await PressAndReleaseAsync(button, holdMs: 0, ct);
                 break;
 
             case ClickActionKind.DoubleClick:
-                await PressAndReleaseAsync(settings.Button, holdMs: 0, ct);
+                await PressAndReleaseAsync(button, holdMs: 0, ct);
                 // Natural inter-click gap (40..75 ms), well below OS double-click threshold (~500 ms)
                 int gapMs = _rng.Next(40, 76);
                 PreciseWait.ForMs(gapMs, ct);
-                await PressAndReleaseAsync(settings.Button, holdMs: 0, ct);
+                await PressAndReleaseAsync(button, holdMs: 0, ct);
                 break;
 
             case ClickActionKind.Hold:
-                int holdDurationMs = Math.Max(1, settings.HoldMs);
-                await PressAndReleaseAsync(settings.Button, holdDurationMs, ct);
+                await PressAndReleaseAsync(button, step.EffectiveHoldMs, ct);
                 break;
         }
     }
 
     /// <summary>
-    /// Executes a continuous drag operation across <paramref name="pattern"/> using the left mouse button:
-    /// moves to the first coordinate, presses the left button down, drags through all subsequent
-    /// coordinates in the pattern, and releases the button at the final coordinate.
+    /// Executes a drag step from (<see cref="ClickStep.X"/>, <see cref="ClickStep.Y"/>) to
+    /// (<see cref="ClickStep.EndX"/>, <see cref="ClickStep.EndY"/>) using the left mouse button.
     /// Guarantees inside a <c>finally</c> block that the left mouse button is always released
     /// even if cancellation occurs mid-drag.
     /// </summary>
-    private async Task ExecuteDragSequenceAsync(
-        IReadOnlyList<Coordinate> pattern,
+    private async Task ExecuteDragStepAsync(
+        ClickStep step,
         ClickSettings settings,
         CancellationToken ct)
     {
-        if (pattern.Count < 2) return;
+        var (startX, startY) = ApplyJitter(step.X!.Value, step.Y!.Value, settings.JitterPx);
+        var (endX, endY) = ApplyJitter(step.EndX!.Value, step.EndY!.Value, settings.JitterPx);
 
-        LogDragSequence(_logger, pattern.Count);
+        LogDragStep(_logger, startX, startY, endX, endY);
 
         // 1. Move to the starting coordinate (with the mouse button released)
-        var (startX, startY) = ApplyJitter(pattern[0], settings.JitterPx);
         await MoveCursorAsync(startX, startY, settings, ct);
 
         // 2. Press and hold the Left mouse button (Drag is restricted to the left button)
@@ -171,20 +180,8 @@ public sealed partial class ClickEngine
             // Brief settle pause so the target window registers the button press at the origin
             PreciseWait.ForMs(DragGrabSettleMs, ct);
 
-            int currentX = startX;
-            int currentY = startY;
-
-            // 3. Drag through each subsequent coordinate in the sequence
-            for (int i = 1; i < pattern.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var (nextX, nextY) = ApplyJitter(pattern[i], settings.JitterPx);
-
-                await DragSegmentAsync(currentX, currentY, nextX, nextY, settings, ct);
-
-                currentX = nextX;
-                currentY = nextY;
-            }
+            // 3. Drag smoothly to the destination coordinate
+            await DragSegmentAsync(startX, startY, endX, endY, settings, ct);
 
             // Brief settle pause at the final coordinate before releasing the button
             PreciseWait.ForMs(DragDropSettleMs, ct);
@@ -263,16 +260,16 @@ public sealed partial class ClickEngine
         }
     }
 
-    private (int X, int Y) ApplyJitter(Coordinate point, int jitterPx)
+    private (int X, int Y) ApplyJitter(int baseX, int baseY, int jitterPx)
     {
         if (jitterPx <= 0)
         {
-            return (point.X, point.Y);
+            return (baseX, baseY);
         }
 
         int j = jitterPx;
-        int x = Math.Max(0, point.X + _rng.Next(-j, j + 1));
-        int y = Math.Max(0, point.Y + _rng.Next(-j, j + 1));
+        int x = Math.Max(0, baseX + _rng.Next(-j, j + 1));
+        int y = Math.Max(0, baseY + _rng.Next(-j, j + 1));
         return (x, y);
     }
 
@@ -352,13 +349,10 @@ public sealed partial class ClickEngine
     [LoggerMessage(
         EventId = 1001,
         Level = LogLevel.Information,
-        Message =
-            "Click engine started: Action={Action}, Button={Button}, Points={PointCount}, Repetitions={Repetitions}")]
+        Message = "Click engine started: Steps={StepCount}, Repetitions={Repetitions}")]
     private static partial void LogLoopStarted(
         ILogger logger,
-        ClickActionKind action,
-        MouseButtonKind button,
-        int pointCount,
+        int stepCount,
         int repetitions);
 
     [LoggerMessage(
@@ -381,8 +375,13 @@ public sealed partial class ClickEngine
     [LoggerMessage(
         EventId = 1004,
         Level = LogLevel.Debug,
-        Message = "Executing drag sequence across {PointCount} points")]
-    private static partial void LogDragSequence(ILogger logger, int pointCount);
+        Message = "Executing drag step from ({StartX}, {StartY}) to ({EndX}, {EndY})")]
+    private static partial void LogDragStep(
+        ILogger logger,
+        int startX,
+        int startY,
+        int endX,
+        int endY);
 
     [LoggerMessage(
         EventId = 1005,

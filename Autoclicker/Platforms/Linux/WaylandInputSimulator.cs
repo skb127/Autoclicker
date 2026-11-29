@@ -269,12 +269,16 @@ namespace Autoclicker.Platforms.Linux
                 uint allowedDevices = Convert.ToUInt32(devicesObj);
                 if ((allowedDevices & 2u) == 0) // 2 is Pointer
                 {
-                    throw new Exception("You must check 'Allow pointer control' to simulate clicks.");
+                    throw new InputPermissionException(
+                        "Pointer Control Required",
+                        "Pointer control permission was not granted.\n\nIn the Wayland sharing prompt, enable remote pointer/mouse control alongside sharing your monitor so Autoclicker can move and click.");
                 }
             }
             else
             {
-                throw new Exception("Device control permissions were not returned.");
+                throw new InputPermissionException(
+                    "Pointer Control Required",
+                    "Device control permissions were not granted by the desktop portal.\n\nPlease approve the prompt and enable remote pointer control.");
             }
 
             try
@@ -291,17 +295,28 @@ namespace Autoclicker.Platforms.Linux
                     }
                     else
                     {
-                        throw new Exception("You must select a monitor to share.");
+                        throw new InputPermissionException(
+                            "Monitor Selection Required",
+                            "No monitor was selected to share.\n\nClick the monitor preview containing your step coordinates before confirming the Wayland prompt.");
                     }
                 }
                 else
                 {
-                    throw new Exception("Monitor sharing permissions were not returned.");
+                    throw new InputPermissionException(
+                        "Monitor Selection Required",
+                        "Monitor sharing permissions were not returned by the desktop portal.\n\nSelect the monitor containing your step coordinates and approve sharing.");
                 }
+            }
+            catch (InputPermissionException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                throw new Exception($"Screen mapping permission was denied: {ex.Message}");
+                throw new InputPermissionException(
+                    "Monitor Sharing Unavailable",
+                    $"Could not access the shared monitor stream: {ex.Message}",
+                    ex);
             }
 
             // Resolve global-to-stream coordinate mapping (direct match by mapping_id/size, or sensor probe)
@@ -524,8 +539,22 @@ namespace Autoclicker.Platforms.Linux
             using var disposable = await requestProxy.WatchResponseAsync(
                 reply =>
                 {
-                    if (reply.response == 0) tcs.TrySetResult(reply.results);
-                    else tcs.TrySetException(new Exception($"Action canceled (Code: {reply.response})"));
+                    if (reply.response == 0)
+                    {
+                        tcs.TrySetResult(reply.results);
+                    }
+                    else if (reply.response == 1)
+                    {
+                        tcs.TrySetException(new InputPermissionException(
+                            "Permission Required",
+                            "Screen sharing and pointer control permission was canceled or denied.\n\nTo start Autoclicker on Wayland, approve the system prompt, select the monitor containing your steps, and allow remote pointer control."));
+                    }
+                    else
+                    {
+                        tcs.TrySetException(new InputPermissionException(
+                            "Permission Denied",
+                            $"The desktop portal denied or aborted the remote-control session (code {reply.response}).\n\nPlease try again and make sure both monitor sharing and pointer control are allowed."));
+                    }
                 },
                 ex => tcs.TrySetException(ex)
             );

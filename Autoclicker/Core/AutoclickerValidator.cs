@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autoclicker.Services;
-using Autoclicker.ViewModels;
 
 namespace Autoclicker.Core;
 
@@ -15,7 +14,10 @@ public enum ValidationErrorCode
     None = 0,
     WaylandHotkeyNotVerified,
     EmptyPattern,
-    DragRequiresAtLeastTwoCoordinates,
+    StepMissingCoordinates,
+    DragStepZeroLength,
+    WaylandCrossMonitorDrag,
+    WaylandCrossMonitorSequence,
     TargetOutsideSharedMonitor,
     CoordinateOutsideAllMonitors,
     NegativeCoordinateWithoutMonitors
@@ -59,6 +61,12 @@ public static class SettingLimits
     public const int MinHoldMs = 1;
     public const int MaxHoldMs = 60000;
 
+    public const int MinStepRepeatCount = 1;
+    public const int MaxStepRepeatCount = 999;
+
+    public const int MinStepDelayAfterMs = 0;
+    public const int MaxStepDelayAfterMs = 60000;
+
     public const int MinJitterPx = 0;
     public const int MaxJitterPx = 50;
 
@@ -77,6 +85,12 @@ public static class SettingLimits
     public static int ClampHoldMs(int value) =>
         Math.Clamp(value, MinHoldMs, MaxHoldMs);
 
+    public static int ClampStepRepeatCount(int value) =>
+        Math.Clamp(value, MinStepRepeatCount, MaxStepRepeatCount);
+
+    public static int ClampStepDelayAfterMs(int value) =>
+        Math.Clamp(value, MinStepDelayAfterMs, MaxStepDelayAfterMs);
+
     public static int ClampJitterPx(int value) =>
         Math.Clamp(value, MinJitterPx, MaxJitterPx);
 
@@ -85,19 +99,81 @@ public static class SettingLimits
 }
 
 /// <summary>
-/// Centralized pure domain validator for autoclicker pre-start preconditions,
+/// Centralized pure domain validator for autoclicker step candidates, pre-start preconditions,
 /// shared-monitor target checks, and manual coordinate entry.
 /// </summary>
 public static class AutoclickerValidator
 {
     /// <summary>
+    /// Validates a candidate step before adding it to or updating it in the sequence.
+    /// Enforces complete coordinates, non-zero drag distance, optional manual monitor bounds,
+    /// and single-monitor consistency when running under Wayland with multiple monitors.
+    /// </summary>
+    public static ValidationResult ValidateCandidateStep(
+        ClickStep candidate,
+        ReadOnlySpan<ClickStep> existingSteps,
+        int? editingIndex,
+        IReadOnlyList<ScreenArea> screens,
+        bool singleMonitorOnly,
+        bool validateManualBounds)
+    {
+        if (!candidate.HasCompleteCoordinates)
+        {
+            return ValidationResult.Failure(
+                ValidationErrorCode.StepMissingCoordinates,
+                "Incomplete Step Coordinates",
+                "This step does not have complete coordinates yet. Capture or enter valid coordinates first.",
+                "Rejected candidate step: coordinates are incomplete");
+        }
+
+        if (validateManualBounds)
+        {
+            var boundsValidation = ValidateManualCoordinate(
+                candidate.X!.Value,
+                candidate.Y!.Value,
+                screens);
+            if (!boundsValidation.IsValid)
+            {
+                return boundsValidation;
+            }
+        }
+
+        if (candidate.IsZeroLengthDrag)
+        {
+            return ValidationResult.Failure(
+                ValidationErrorCode.DragStepZeroLength,
+                "Invalid Drag Coordinates",
+                "Drag start and end coordinates cannot be identical. Pick two distinct points on screen.",
+                $"Rejected zero-length drag step at ({candidate.X!.Value}, {candidate.Y!.Value})");
+        }
+
+        if (singleMonitorOnly && screens.Count > 1)
+        {
+            if (candidate.Action == ClickActionKind.Drag &&
+                IsCrossMonitorDrag(candidate, screens))
+            {
+                return CreateCrossMonitorDragFailure(
+                    stepNumber: editingIndex is { } idx ? idx + 1 : null,
+                    candidate);
+            }
+
+            if (IsCrossMonitorSequenceWithCandidate(candidate, existingSteps, editingIndex, screens))
+            {
+                return CreateCrossMonitorSequenceFailure();
+            }
+        }
+
+        return ValidationResult.Success;
+    }
+
+    /// <summary>
     /// Evaluates preconditions required before initializing input simulation or starting a click loop:
-    /// 1) Wayland emergency shortcut verification, 2) non-empty coordinate pattern,
-    /// 3) minimum coordinate count for Drag actions.
+    /// 1) Wayland emergency shortcut verification, 2) non-empty step sequence,
+    /// 3) complete coordinates and valid drags per step, 4) single-monitor consistency on Wayland.
     /// </summary>
     public static ValidationResult ValidatePreStart(
-        IReadOnlyList<Coordinate> pattern,
-        ClickActionKind action,
+        ReadOnlySpan<ClickStep> steps,
+        IReadOnlyList<ScreenArea> screens,
         bool requiresManualHotkeySetup,
         bool isHotkeyConfigured)
     {
@@ -110,22 +186,56 @@ public static class AutoclickerValidator
                 "Cannot start autoclicker: Wayland emergency hotkey is not configured");
         }
 
-        if (pattern.Count == 0)
+        if (steps.Length == 0)
         {
             return ValidationResult.Failure(
                 ValidationErrorCode.EmptyPattern,
                 "No Coordinates in Pattern",
-                "Add at least one coordinate to the click sequence before starting (use 'Add Coordinate to Pattern' or enter X and Y manually).",
-                "Cannot start autoclicker: click pattern is empty (Count=0)");
+                "Add at least one coordinate to the click sequence before starting (use 'Capture Step Coordinate' or enter X and Y manually).",
+                "Cannot start autoclicker: step sequence is empty (Count=0)");
         }
 
-        if (action == ClickActionKind.Drag && pattern.Count < 2)
+        for (int i = 0; i < steps.Length; i++)
         {
-            return ValidationResult.Failure(
-                ValidationErrorCode.DragRequiresAtLeastTwoCoordinates,
-                "Insufficient Coordinates",
-                "Drag action requires at least 2 coordinates in the pattern (start and end points).",
-                $"Cannot start autoclicker: Drag action requires at least 2 coordinates (CurrentCount={pattern.Count})");
+            var step = steps[i];
+            int stepNumber = i + 1;
+
+            if (!step.HasCompleteCoordinates)
+            {
+                string message = step.Action == ClickActionKind.Drag
+                    ? $"Step #{stepNumber} (Drag) has no coordinates yet. Select it and click '↻ Re-capture' to pick its start and end points."
+                    : $"Step #{stepNumber} has no coordinates yet. Select it and use '↻ Re-capture' or '✓ Set Coords' to set its position.";
+
+                return ValidationResult.Failure(
+                    ValidationErrorCode.StepMissingCoordinates,
+                    "Incomplete Step Coordinates",
+                    message,
+                    $"Cannot start autoclicker: Step #{stepNumber} ({step.Action}) has incomplete coordinates");
+            }
+
+            if (step.IsZeroLengthDrag)
+            {
+                return ValidationResult.Failure(
+                    ValidationErrorCode.DragStepZeroLength,
+                    "Invalid Drag Coordinates",
+                    $"Step #{stepNumber} (Drag) has identical start and end coordinates ({step.X!.Value}, {step.Y!.Value}). Select it and re-capture two distinct points.",
+                    $"Cannot start autoclicker: Step #{stepNumber} is a zero-length drag at ({step.X!.Value}, {step.Y!.Value})");
+            }
+
+            if (requiresManualHotkeySetup &&
+                screens.Count > 1 &&
+                step.Action == ClickActionKind.Drag &&
+                IsCrossMonitorDrag(step, screens))
+            {
+                return CreateCrossMonitorDragFailure(stepNumber, step);
+            }
+        }
+
+        if (requiresManualHotkeySetup &&
+            screens.Count > 1 &&
+            IsCrossMonitorSequence(steps, screens))
+        {
+            return CreateCrossMonitorSequenceFailure();
         }
 
         return ValidationResult.Success;
@@ -189,4 +299,141 @@ public static class AutoclickerValidator
 
         return ValidationResult.Success;
     }
+
+    private static bool IsCrossMonitorDrag(ClickStep dragStep, IReadOnlyList<ScreenArea> screens)
+    {
+        if (!dragStep.HasCompleteCoordinates)
+        {
+            return false;
+        }
+
+        int sx = dragStep.X!.Value;
+        int sy = dragStep.Y!.Value;
+        int ex = dragStep.EndX!.Value;
+        int ey = dragStep.EndY!.Value;
+
+        bool startInKnownScreen = AnyScreenContains(screens, sx, sy);
+        bool endInKnownScreen = AnyScreenContains(screens, ex, ey);
+        if (!startInKnownScreen || !endInKnownScreen)
+        {
+            return false;
+        }
+
+        return !screens.Any(s => s.Contains(sx, sy) && s.Contains(ex, ey));
+    }
+
+    private static bool IsCrossMonitorSequenceWithCandidate(
+        ClickStep candidate,
+        ReadOnlySpan<ClickStep> existingSteps,
+        int? editingIndex,
+        IReadOnlyList<ScreenArea> screens)
+    {
+        var points = new List<(int X, int Y)>(existingSteps.Length * 2 + 2);
+        for (int i = 0; i < existingSteps.Length; i++)
+        {
+            if (editingIndex == i)
+            {
+                continue;
+            }
+
+            AppendDefinedPoints(existingSteps[i], points);
+        }
+
+        AppendDefinedPoints(candidate, points);
+        return PointsSpanMultipleMonitors(points, screens);
+    }
+
+    private static bool IsCrossMonitorSequence(
+        ReadOnlySpan<ClickStep> steps,
+        IReadOnlyList<ScreenArea> screens)
+    {
+        var points = new List<(int X, int Y)>(steps.Length * 2);
+        for (int i = 0; i < steps.Length; i++)
+        {
+            AppendDefinedPoints(steps[i], points);
+        }
+
+        return PointsSpanMultipleMonitors(points, screens);
+    }
+
+    private static void AppendDefinedPoints(ClickStep step, List<(int X, int Y)> points)
+    {
+        if (step.HasStartCoordinate)
+        {
+            points.Add((step.X!.Value, step.Y!.Value));
+        }
+
+        if (step.Action == ClickActionKind.Drag && step.HasEndCoordinate)
+        {
+            points.Add((step.EndX!.Value, step.EndY!.Value));
+        }
+    }
+
+    private static bool PointsSpanMultipleMonitors(
+        IReadOnlyList<(int X, int Y)> points,
+        IReadOnlyList<ScreenArea> screens)
+    {
+        if (points.Count < 2 || screens.Count <= 1)
+        {
+            return false;
+        }
+
+        foreach (var (x, y) in points)
+        {
+            if (!AnyScreenContains(screens, x, y))
+            {
+                return false;
+            }
+        }
+
+        foreach (var screen in screens)
+        {
+            bool containsAll = true;
+            foreach (var (x, y) in points)
+            {
+                if (!screen.Contains(x, y))
+                {
+                    containsAll = false;
+                    break;
+                }
+            }
+
+            if (containsAll)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AnyScreenContains(IReadOnlyList<ScreenArea> screens, int x, int y)
+    {
+        foreach (var screen in screens)
+        {
+            if (screen.Contains(x, y))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ValidationResult CreateCrossMonitorDragFailure(int? stepNumber, ClickStep step)
+    {
+        string stepPrefix = stepNumber is { } num ? $"Step #{num}: " : string.Empty;
+        return ValidationResult.Failure(
+            ValidationErrorCode.WaylandCrossMonitorDrag,
+            "Cross-Monitor Drag Not Supported on Wayland",
+            $"{stepPrefix}On Wayland, input injection targets one shared monitor at a time. Drag start ({step.X!.Value}, {step.Y!.Value}) and end ({step.EndX!.Value}, {step.EndY!.Value}) must be on the same monitor.",
+            $"Rejected cross-monitor drag on Wayland ({step.X!.Value}, {step.Y!.Value}) -> ({step.EndX!.Value}, {step.EndY!.Value})");
+    }
+
+    private static ValidationResult CreateCrossMonitorSequenceFailure() =>
+        ValidationResult.Failure(
+            ValidationErrorCode.WaylandCrossMonitorSequence,
+            "Multiple Monitors Not Supported on Wayland",
+            "On Wayland, Autoclicker can target only one shared monitor at a time. Keep all steps in the sequence on the same monitor.",
+            "Rejected step sequence spanning multiple monitors on Wayland");
 }

@@ -30,14 +30,11 @@ This document tracks ideas and enhancements planned for future phases of **Autoc
 
 ---
 
-## 4. Per-Coordinate Action Overrides
+## 4. Mixed Step Sequences (`ClickStep`)
 
-- Currently, Mouse Button (`Left`, `Right`, `Middle`) and Action Type (`Click`, `DoubleClick`, `Hold`, `Drag`) are configured **globally** for the entire pattern.
-- **Future extension:** Extend `Coordinate` with an optional per-point override:
-  ```csharp
-  public record Coordinate(int X, int Y, ClickActionOverride? Override = null);
-  ```
-  allowing mixed sequences (e.g., *Right-click at point A → Left-click at point B → Hold 500 ms at point C*) while keeping global defaults for points that do not specify an override.
+- **Implemented:** Replaced the single global action/button pattern with a contiguous `ClickStep[]` sequence where each step owns its `Action` (`Click`, `DoubleClick`, `Hold`, `Drag`), `Button` (`Left`, `Right`, `Middle`), `HoldMs`, per-step `RepeatCount` (`×1..×999`), optional post-action `DelayAfterMs`, and 2-point `Start → End` screen capture for `Drag`.
+- **Future ideas:**
+  - Named sequence preset export/import (`.json` profiles) so users can quickly switch between saved workflows.
 
 ---
 
@@ -57,12 +54,11 @@ This document tracks ideas and enhancements planned for future phases of **Autoc
 
 ## 7. Automated Unit Test Suite (`Autoclicker.Tests`)
 
-- `Autoclicker.Tests` includes logging, settings compatibility, app info, log maintenance, settings view model, and Wayland hotkey verification tests (`SettingsStoreLoggingTests`, `LogPathsAndLevelTests`, `WaylandHotkeyVerificationTests`, `AppInfoTests`, `LogMaintenanceTests`, `SettingsViewModelTests`).
+- **Implemented:** `Autoclicker.Tests` includes logging, settings persistence, app info, log maintenance, settings view model, validator, mixed `ClickEngine` execution/timing/cancellation, `MainViewModel` step sequence editing, and Wayland hotkey verification tests (`SettingsStoreLoggingTests`, `LogPathsAndLevelTests`, `WaylandHotkeyVerificationTests`, `AppInfoTests`, `LogMaintenanceTests`, `SettingsViewModelTests`, `AutoclickerValidatorTests`, `ClickEngineTests`, `StepSequenceViewModelTests`).
 - Expand the suite to cover the remaining pure platform-agnostic classes in `Autoclicker/Core/`:
   - `AxisTransformTests`: verify `FromScreenAndStreamSize`, `FromSamples`, `ToStream`, `ToGlobal`, and invalid/anisotropic scale rejection.
   - `IntervalProviderTests`: verify bounds `[Min, Max]`, `Min == Max` constant behavior, and Gaussian clamping.
   - `WindMouseTests`: verify deterministic output with seeded `Random`, exact convergence on `(destX, destY)`, step speed bounds, and zero-distance handling.
-  - `ClickEngineTests`: verify action sequences (`Click`, `DoubleClick`, `Hold`, `Drag`) and guaranteed button release (`isDown: false`) when `CancellationToken` triggers mid-action using a fake `IInputSimulator`.
 
 ---
 

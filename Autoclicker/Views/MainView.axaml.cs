@@ -2,6 +2,7 @@ using System;
 using Autoclicker.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -15,15 +16,27 @@ public partial class MainView : UserControl
     // Prevents normal item selection clicks from accidentally initiating a drag.
     private const double DragDistanceThresholdPx = 6.0;
 
-    // In-process data format carrying the source index of the dragged coordinate.
-    // We transfer the index rather than the Coordinate value because Coordinate is a record
-    // and duplicate coordinates in the pattern would otherwise be indistinguishable.
+    // Responsive layout thresholds (logical px):
+    // - Below 820px width, reflow the two-column workspace into a single vertical column.
+    // - Below 700px height (or when stacked), make the workspace scrollable with a fixed list height
+    //   so controls never overlap or get clipped at small window sizes.
+    private const double SingleColumnWidthThreshold = 820.0;
+    private const double ScrollableHeightThreshold = 700.0;
+    private const double ScrollModeListHeight = 196.0;
+    private const double SingleColumnHintMinWidth = 580.0;
+    private const double TwoColumnHintMinWidth = 910.0;
+
+    // In-process data format carrying the source index of the dragged step.
+    // We transfer the index rather than the step value because ClickStep is a value-type record
+    // and duplicate steps in the sequence would otherwise be indistinguishable.
     private static readonly DataFormat<string> PatternIndexFormat =
         DataFormat.CreateStringApplicationFormat("autoclicker-pattern-index");
 
     private Point? _dragStartPoint;
     private int _dragSourceIndex = -1;
     private bool _isDragging;
+    private bool? _isSingleColumnLayout;
+    private bool? _isScrollableWorkspace;
     private MainViewModel? _subscribedViewModel;
 
     public MainView()
@@ -32,6 +45,83 @@ public partial class MainView : UserControl
         SetupPatternDragAndDrop();
         PatternListBox.KeyDown += OnPatternListKeyDown;
         DataContextChanged += OnDataContextChanged;
+        SizeChanged += OnMainViewSizeChanged;
+        Loaded += (_, _) => ApplyResponsiveLayout(Bounds.Width, Bounds.Height);
+    }
+
+    private void OnMainViewSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
+    }
+
+    private void ApplyResponsiveLayout(double width, double height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        bool singleColumn = width < SingleColumnWidthThreshold;
+        bool scrollableWorkspace = singleColumn || height < ScrollableHeightThreshold;
+
+        bool singleColumnChanged = _isSingleColumnLayout != singleColumn;
+        bool scrollableChanged = _isScrollableWorkspace != scrollableWorkspace;
+
+        if (singleColumnChanged)
+        {
+            _isSingleColumnLayout = singleColumn;
+
+            if (singleColumn)
+            {
+                WorkspaceGrid.ColumnDefinitions = ColumnDefinitions.Parse("*");
+                Grid.SetRow(SequencePaneGrid, 0);
+                Grid.SetColumn(SequencePaneGrid, 0);
+                Grid.SetRow(GlobalsScrollViewer, 1);
+                Grid.SetColumn(GlobalsScrollViewer, 0);
+            }
+            else
+            {
+                WorkspaceGrid.ColumnDefinitions = ColumnDefinitions.Parse("1.32*,1*");
+                Grid.SetRow(SequencePaneGrid, 0);
+                Grid.SetColumn(SequencePaneGrid, 0);
+                Grid.SetRow(GlobalsScrollViewer, 0);
+                Grid.SetColumn(GlobalsScrollViewer, 1);
+            }
+        }
+
+        if (scrollableChanged)
+        {
+            _isScrollableWorkspace = scrollableWorkspace;
+
+            if (scrollableWorkspace)
+            {
+                WorkspaceScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                GlobalsScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                SequencePaneGrid.RowDefinitions = RowDefinitions.Parse("Auto,Auto");
+                SequenceListGrid.RowDefinitions = RowDefinitions.Parse("Auto,Auto,Auto");
+                PatternListBoxHost.Height = ScrollModeListHeight;
+                PatternListBoxHost.MinHeight = ScrollModeListHeight;
+            }
+            else
+            {
+                WorkspaceScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                GlobalsScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                SequencePaneGrid.RowDefinitions = RowDefinitions.Parse("Auto,*");
+                SequenceListGrid.RowDefinitions = RowDefinitions.Parse("Auto,*,Auto");
+                PatternListBoxHost.Height = double.NaN;
+                PatternListBoxHost.MinHeight = 0;
+            }
+        }
+
+        if (singleColumnChanged || scrollableChanged)
+        {
+            WorkspaceGrid.RowDefinitions = singleColumn
+                ? RowDefinitions.Parse("Auto,Auto")
+                : RowDefinitions.Parse(scrollableWorkspace ? "Auto" : "*");
+        }
+
+        double hintMinWidth = singleColumn ? SingleColumnHintMinWidth : TwoColumnHintMinWidth;
+        SequenceHintText.IsVisible = width >= hintMinWidth;
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -51,12 +141,24 @@ public partial class MainView : UserControl
 
     private void OnCoordinateAdded(object? sender, int index)
     {
-        FocusPatternItem(index);
+        FocusPatternItem(index, allowFocus: false);
     }
 
     private void OnPatternListKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Delete || DataContext is not MainViewModel vm || !vm.CanRemoveSelectedPattern)
+        if (DataContext is not MainViewModel vm)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape && vm.IsEditingStep)
+        {
+            e.Handled = true;
+            vm.DeselectStepCommand.Execute(null);
+            return;
+        }
+
+        if (e.Key != Key.Delete || !vm.CanRemoveSelectedPattern)
         {
             return;
         }
@@ -74,7 +176,7 @@ public partial class MainView : UserControl
         }
     }
 
-    private void FocusPatternItem(int index)
+    private void FocusPatternItem(int index, bool allowFocus = true)
     {
         Dispatcher.UIThread.Post(() =>
         {
@@ -88,7 +190,12 @@ public partial class MainView : UserControl
             PatternListBox.ScrollIntoView(index);
             PatternListBox.UpdateLayout();
 
-            if (PatternListBox.ContainerFromIndex(index) is Control itemControl)
+            if (!allowFocus || vm.SelectedPatternIndex < 0)
+            {
+                return;
+            }
+
+            if (PatternListBox.ContainerFromIndex(index) is { } itemControl)
             {
                 itemControl.Focus();
             }

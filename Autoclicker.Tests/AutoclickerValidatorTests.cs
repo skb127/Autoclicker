@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using Autoclicker.Core;
 using Autoclicker.Services;
-using Autoclicker.ViewModels;
 using Autoclicker.Views.Controls;
 using Xunit;
 
@@ -14,12 +13,12 @@ public sealed class AutoclickerValidatorTests
     public void ValidatePreStart_WhenWaylandHotkeyUnverified_ReturnsWaylandHotkeyNotVerifiedFirst()
     {
         // Arrange
-        IReadOnlyList<Coordinate> emptyPattern = [];
+        ClickStep[] emptySteps = [];
 
         // Act
         var result = AutoclickerValidator.ValidatePreStart(
-            emptyPattern,
-            ClickActionKind.Drag,
+            emptySteps,
+            screens: [],
             requiresManualHotkeySetup: true,
             isHotkeyConfigured: false);
 
@@ -32,15 +31,15 @@ public sealed class AutoclickerValidatorTests
     }
 
     [Fact]
-    public void ValidatePreStart_WhenPatternEmpty_ReturnsEmptyPatternFailure()
+    public void ValidatePreStart_WhenStepsEmpty_ReturnsEmptyPatternFailure()
     {
         // Arrange
-        IReadOnlyList<Coordinate> emptyPattern = [];
+        ClickStep[] emptySteps = [];
 
         // Act
         var result = AutoclickerValidator.ValidatePreStart(
-            emptyPattern,
-            ClickActionKind.Click,
+            emptySteps,
+            screens: [],
             requiresManualHotkeySetup: true,
             isHotkeyConfigured: true);
 
@@ -53,50 +52,148 @@ public sealed class AutoclickerValidatorTests
     }
 
     [Fact]
-    public void ValidatePreStart_WhenDragHasSingleCoordinate_ReturnsDragRequiresAtLeastTwoCoordinates()
+    public void ValidatePreStart_WhenPointOrDragStepHasMissingCoordinates_ReturnsStepMissingCoordinates()
     {
         // Arrange
-        IReadOnlyList<Coordinate> singlePoint = [new Coordinate(100, 200)];
+        ClickStep[] incompletePoint = [new ClickStep(Action: ClickActionKind.Click)];
+        ClickStep[] incompleteDrag =
+        [
+            new ClickStep(100, 200),
+            new ClickStep(X: 300, Y: 400, Action: ClickActionKind.Drag, Button: MouseButtonKind.Left)
+        ];
+
+        // Act
+        var pointResult = AutoclickerValidator.ValidatePreStart(
+            incompletePoint,
+            screens: [],
+            requiresManualHotkeySetup: false,
+            isHotkeyConfigured: true);
+        var dragResult = AutoclickerValidator.ValidatePreStart(
+            incompleteDrag,
+            screens: [],
+            requiresManualHotkeySetup: false,
+            isHotkeyConfigured: true);
+
+        // Assert
+        Assert.False(pointResult.IsValid);
+        Assert.Equal(ValidationErrorCode.StepMissingCoordinates, pointResult.Code);
+        Assert.Contains("Step #1", pointResult.UserMessage, StringComparison.Ordinal);
+
+        Assert.False(dragResult.IsValid);
+        Assert.Equal(ValidationErrorCode.StepMissingCoordinates, dragResult.Code);
+        Assert.Contains("Step #2", dragResult.UserMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ValidatePreStart_WhenDragIsZeroLength_ReturnsDragStepZeroLength()
+    {
+        // Arrange
+        ClickStep[] steps =
+        [
+            new ClickStep(100, 200, Action: ClickActionKind.Drag, Button: MouseButtonKind.Left, EndX: 100, EndY: 200)
+        ];
 
         // Act
         var result = AutoclickerValidator.ValidatePreStart(
-            singlePoint,
-            ClickActionKind.Drag,
+            steps,
+            screens: [],
             requiresManualHotkeySetup: false,
             isHotkeyConfigured: true);
 
         // Assert
         Assert.False(result.IsValid);
-        Assert.Equal(ValidationErrorCode.DragRequiresAtLeastTwoCoordinates, result.Code);
-        Assert.Equal("Insufficient Coordinates", result.Title);
-        Assert.Contains("at least 2 coordinates", result.UserMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("CurrentCount=1", result.LogMessage, StringComparison.Ordinal);
+        Assert.Equal(ValidationErrorCode.DragStepZeroLength, result.Code);
+        Assert.Contains("Step #1", result.UserMessage, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(ClickActionKind.Click, 1)]
-    [InlineData(ClickActionKind.DoubleClick, 1)]
-    [InlineData(ClickActionKind.Hold, 1)]
-    [InlineData(ClickActionKind.Drag, 2)]
-    public void ValidatePreStart_WhenValidClickOrDrag_ReturnsSuccess(ClickActionKind action, int pointCount)
+    [InlineData(ClickActionKind.Click)]
+    [InlineData(ClickActionKind.DoubleClick)]
+    [InlineData(ClickActionKind.Hold)]
+    public void ValidatePreStart_WhenValidMixedSteps_ReturnsSuccess(ClickActionKind action)
     {
         // Arrange
-        var pattern = new List<Coordinate>();
-        for (int i = 0; i < pointCount; i++)
-        {
-            pattern.Add(new Coordinate(100 * (i + 1), 200));
-        }
+        ClickStep[] steps =
+        [
+            new ClickStep(100, 200, action, MouseButtonKind.Right),
+            new ClickStep(300, 400, ClickActionKind.Drag, MouseButtonKind.Left, EndX: 500, EndY: 600)
+        ];
 
         // Act
         var result = AutoclickerValidator.ValidatePreStart(
-            pattern,
-            action,
+            steps,
+            screens: [new ScreenArea("DP-1", 0, 0, 1920, 1080)],
             requiresManualHotkeySetup: true,
             isHotkeyConfigured: true);
 
         // Assert
         Assert.True(result.IsValid);
         Assert.Equal(ValidationErrorCode.None, result.Code);
+    }
+
+    [Fact]
+    public void ValidateCandidateStep_OnWaylandMultiMonitor_RejectsCrossMonitorDragAndSequence_AllowsEditingSoleStep()
+    {
+        // Arrange
+        IReadOnlyList<ScreenArea> monitors =
+        [
+            new ScreenArea("DP-1", 0, 0, 1920, 1080),
+            new ScreenArea("HDMI-1", 1920, 0, 1920, 1080)
+        ];
+
+        var crossMonitorDrag = new ClickStep(
+            500,
+            500,
+            ClickActionKind.Drag,
+            MouseButtonKind.Left,
+            EndX: 2200,
+            EndY: 500);
+
+        ClickStep[] existingOnDp1 = [new ClickStep(400, 400)];
+        var candidateOnHdmi1 = new ClickStep(2200, 500);
+
+        // Act
+        var dragResult = AutoclickerValidator.ValidateCandidateStep(
+            crossMonitorDrag,
+            existingSteps: [],
+            editingIndex: null,
+            screens: monitors,
+            singleMonitorOnly: true,
+            validateManualBounds: false);
+
+        var sequenceResult = AutoclickerValidator.ValidateCandidateStep(
+            candidateOnHdmi1,
+            existingSteps: existingOnDp1,
+            editingIndex: null,
+            screens: monitors,
+            singleMonitorOnly: true,
+            validateManualBounds: true);
+
+        var editingSoleStepResult = AutoclickerValidator.ValidateCandidateStep(
+            candidateOnHdmi1,
+            existingSteps: existingOnDp1,
+            editingIndex: 0,
+            screens: monitors,
+            singleMonitorOnly: true,
+            validateManualBounds: true);
+
+        var x11CrossMonitorSequenceResult = AutoclickerValidator.ValidateCandidateStep(
+            candidateOnHdmi1,
+            existingSteps: existingOnDp1,
+            editingIndex: null,
+            screens: monitors,
+            singleMonitorOnly: false,
+            validateManualBounds: true);
+
+        // Assert
+        Assert.False(dragResult.IsValid);
+        Assert.Equal(ValidationErrorCode.WaylandCrossMonitorDrag, dragResult.Code);
+
+        Assert.False(sequenceResult.IsValid);
+        Assert.Equal(ValidationErrorCode.WaylandCrossMonitorSequence, sequenceResult.Code);
+
+        Assert.True(editingSoleStepResult.IsValid);
+        Assert.True(x11CrossMonitorSequenceResult.IsValid);
     }
 
     [Fact]
@@ -172,6 +269,10 @@ public sealed class AutoclickerValidatorTests
         int repsHigh = SettingLimits.ClampRepetitions(aboveAll);
         int holdLow = SettingLimits.ClampHoldMs(belowZero);
         int holdHigh = SettingLimits.ClampHoldMs(aboveAll);
+        int stepRepeatLow = SettingLimits.ClampStepRepeatCount(belowZero);
+        int stepRepeatHigh = SettingLimits.ClampStepRepeatCount(aboveAll);
+        int stepDelayLow = SettingLimits.ClampStepDelayAfterMs(belowZero);
+        int stepDelayHigh = SettingLimits.ClampStepDelayAfterMs(aboveAll);
         int jitterLow = SettingLimits.ClampJitterPx(belowZero);
         int jitterHigh = SettingLimits.ClampJitterPx(aboveAll);
         int delayLow = SettingLimits.ClampStartDelaySeconds(belowZero);
@@ -186,6 +287,10 @@ public sealed class AutoclickerValidatorTests
         Assert.Equal(SettingLimits.MaxRepetitions, repsHigh);
         Assert.Equal(SettingLimits.MinHoldMs, holdLow);
         Assert.Equal(SettingLimits.MaxHoldMs, holdHigh);
+        Assert.Equal(SettingLimits.MinStepRepeatCount, stepRepeatLow);
+        Assert.Equal(SettingLimits.MaxStepRepeatCount, stepRepeatHigh);
+        Assert.Equal(SettingLimits.MinStepDelayAfterMs, stepDelayLow);
+        Assert.Equal(SettingLimits.MaxStepDelayAfterMs, stepDelayHigh);
         Assert.Equal(SettingLimits.MinJitterPx, jitterLow);
         Assert.Equal(SettingLimits.MaxJitterPx, jitterHigh);
         Assert.Equal(SettingLimits.MinStartDelaySeconds, delayLow);
@@ -199,12 +304,12 @@ public sealed class AutoclickerValidatorTests
         var screen1 = new ScreenArea("DP-1", 0, 0, 1920, 1080);
         var screen2 = new ScreenArea("HDMI-1", 1920, 0, 1920, 1080);
         IReadOnlyList<ScreenArea> allScreens = [screen1, screen2];
-        IReadOnlyList<Coordinate> patternOnSecondMonitor = [new Coordinate(2200, 500)];
+        IReadOnlyList<ClickStep> stepsOnSecondMonitor = [new ClickStep(2200, 500)];
 
         // Act
         var selected = FullScreenCountdownOverlay.SelectTargetScreenAreas(
             allScreens,
-            patternOnSecondMonitor,
+            stepsOnSecondMonitor,
             singleMonitorTargetOnly: false);
 
         // Assert
@@ -213,23 +318,26 @@ public sealed class AutoclickerValidatorTests
     }
 
     [Fact]
-    public void SelectTargetScreenAreas_WhenWayland_ReturnsOnlyMonitorContainingPattern_WithFallbackToAll()
+    public void SelectTargetScreenAreas_WhenWayland_ReturnsOnlyMonitorContainingStepsOrDragEnd_WithFallbackToAll()
     {
         // Arrange
         var screen1 = new ScreenArea("DP-1", 0, 0, 1920, 1080);
         var screen2 = new ScreenArea("HDMI-1", 1920, 0, 1920, 1080);
         IReadOnlyList<ScreenArea> allScreens = [screen1, screen2];
-        IReadOnlyList<Coordinate> patternOnSecondMonitor = [new Coordinate(2200, 500), new Coordinate(2500, 700)];
-        IReadOnlyList<Coordinate> outOfBoundsPattern = [new Coordinate(9000, 9000)];
+        IReadOnlyList<ClickStep> dragOnSecondMonitor =
+        [
+            new ClickStep(2200, 500, ClickActionKind.Drag, MouseButtonKind.Left, EndX: 2500, EndY: 700)
+        ];
+        IReadOnlyList<ClickStep> outOfBoundsSteps = [new ClickStep(9000, 9000)];
 
         // Act
         var waylandMatched = FullScreenCountdownOverlay.SelectTargetScreenAreas(
             allScreens,
-            patternOnSecondMonitor,
+            dragOnSecondMonitor,
             singleMonitorTargetOnly: true);
         var waylandFallback = FullScreenCountdownOverlay.SelectTargetScreenAreas(
             allScreens,
-            outOfBoundsPattern,
+            outOfBoundsSteps,
             singleMonitorTargetOnly: true);
 
         // Assert

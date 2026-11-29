@@ -4,32 +4,32 @@
              HorizontalAlignment="Stretch"
              VerticalAlignment="Stretch"
              IsVisible="False">
-    <Border Background="#CC000000"
+    <Border Background="#B8000000"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch">
         <Border x:Name="CardBorder"
-                Background="#2D2D30"
-                BorderBrush="#555555"
-                BorderThickness="1.5"
-                CornerRadius="8"
-                Padding="22"
+                Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                BorderThickness="1"
+                CornerRadius="14"
+                Padding="22,20"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                MinWidth="340"
+                MinWidth="300"
                 MaxWidth="480"
-                Margin="24"
+                Margin="16"
                 KeyboardNavigation.TabNavigation="Cycle">
             <StackPanel Spacing="14">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                    <TextBlock x:Name="SeverityIconText"
-                               Grid.Column="0"
-                               FontSize="20"
-                               VerticalAlignment="Center" />
+                    <PathIcon x:Name="SeverityIcon"
+                              Grid.Column="0"
+                              Width="19"
+                              Height="19"
+                              VerticalAlignment="Center" />
                     <TextBlock x:Name="TitleText"
                                Grid.Column="1"
-                               FontWeight="Bold"
-                               FontSize="16"
-                               Foreground="White"
+                               FontWeight="SemiBold"
+                               FontSize="15.5"
                                TextWrapping="Wrap"
                                VerticalAlignment="Center" />
                 </Grid>
@@ -39,7 +39,7 @@
                               HorizontalScrollBarVisibility="Disabled">
                     <TextBlock x:Name="MessageText"
                                FontSize="13"
-                               Foreground="#DDDDDD"
+                               Opacity="0.86"
                                TextWrapping="Wrap"
                                LineHeight="20" />
                 </ScrollViewer>
@@ -48,8 +48,9 @@
                         Content="OK"
                         HorizontalAlignment="Right"
                         HorizontalContentAlignment="Center"
-                        MinWidth="90"
-                        Margin="0,4,0,0"
+                        MinWidth="92"
+                        Padding="14,6"
+                        Margin="0,2,0,0"
                         Classes="accent"
                         Click="OnOkButtonClick" />
             </StackPanel>

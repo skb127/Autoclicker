@@ -49,7 +49,7 @@ public sealed class WaylandHotkeyVerificationTests
         // Arrange
         var hotkeyListener = new FakeWaylandHotkeyListener();
         var settingsStore = new InMemorySettingsStore(new AppSettings(
-            Pattern: [new Coordinate(100, 200)]));
+            Steps: [new ClickStep(100, 200)]));
         var logger = new ListLogger<MainViewModel>();
 
         var vm = new MainViewModel(
@@ -97,7 +97,7 @@ public sealed class WaylandHotkeyVerificationTests
         // Arrange
         var hotkeyListener = new FakeWaylandHotkeyListener();
         var settingsStore = new InMemorySettingsStore(new AppSettings(
-            Pattern: [new Coordinate(100, 200)]));
+            Steps: [new ClickStep(100, 200)]));
 
         var vm = new MainViewModel(
             new FakeInputSimulator(),
@@ -124,7 +124,7 @@ public sealed class WaylandHotkeyVerificationTests
         var hotkeyListener = new FakeWaylandHotkeyListener();
         hotkeyListener.SimulateDbusStopSignal();
 
-        var settingsStore = new InMemorySettingsStore(new AppSettings(Pattern: []));
+        var settingsStore = new InMemorySettingsStore(new AppSettings(Steps: []));
         var logger = new ListLogger<MainViewModel>();
 
         var vm = new MainViewModel(
@@ -160,10 +160,12 @@ public sealed class WaylandHotkeyVerificationTests
             Button: MouseButtonKind.Right,
             Action: ClickActionKind.Hold,
             HoldMs: 500,
+            StepRepeatCount: 4,
+            StepDelayAfterMs: 250,
             JitterPx: 8,
             HumanMovement: true,
             MovementSpeed: MovementSpeedKind.Fast,
-            Pattern: [new Coordinate(10, 20), new Coordinate(30, 40)],
+            Steps: [new ClickStep(10, 20), new ClickStep(30, 40, ClickActionKind.DoubleClick)],
             Theme: ThemePreference.Dark,
             StartDelaySeconds: 5,
             AlwaysOnTop: true);
@@ -175,6 +177,13 @@ public sealed class WaylandHotkeyVerificationTests
             hotkeyListener,
             settingsStore,
             new FakeScreenBoundsProvider());
+
+        // Simulate user modifying the step builder controls during the session before restoring defaults
+        vm.SelectedButton = MouseButtonKind.Right;
+        vm.SelectedAction = ClickActionKind.Hold;
+        vm.HoldMs = 500;
+        vm.StepRepeatCount = 4;
+        vm.StepDelayAfterMs = 250;
 
         var defaults = new AppSettings();
 
@@ -190,14 +199,16 @@ public sealed class WaylandHotkeyVerificationTests
         Assert.Equal(defaults.Button, vm.SelectedButton);
         Assert.Equal(defaults.Action, vm.SelectedAction);
         Assert.Equal(defaults.HoldMs, vm.HoldMs);
+        Assert.Equal(defaults.StepRepeatCount, vm.StepRepeatCount);
+        Assert.Equal(defaults.StepDelayAfterMs, vm.StepDelayAfterMs);
         Assert.Equal(defaults.JitterPx, vm.JitterPx);
         Assert.Equal(defaults.HumanMovement, vm.HumanMovement);
         Assert.Equal(defaults.MovementSpeed, vm.MovementSpeed);
 
-        // Pattern and General tab preferences are preserved.
+        // Step sequence and General tab preferences are preserved.
         Assert.Equal(2, vm.ClickPatterns.Count);
-        Assert.Equal(new Coordinate(10, 20), vm.ClickPatterns[0]);
-        Assert.Equal(new Coordinate(30, 40), vm.ClickPatterns[1]);
+        Assert.Equal(new ClickStep(10, 20), vm.ClickPatterns[0]);
+        Assert.Equal(new ClickStep(30, 40, ClickActionKind.DoubleClick), vm.ClickPatterns[1]);
         Assert.Equal(ThemePreference.Dark, vm.Settings.Theme);
         Assert.Equal(5, vm.Settings.StartDelaySeconds);
         Assert.True(vm.Settings.AlwaysOnTop);
@@ -274,7 +285,7 @@ public sealed class WaylandHotkeyVerificationTests
 
         var inputSimulator = new FakeInputSimulator();
         var settingsStore = new InMemorySettingsStore(new AppSettings(
-            Pattern: [new Coordinate(100, 200)],
+            Steps: [new ClickStep(100, 200)],
             StartDelaySeconds: 3));
 
         var vm = new MainViewModel(
@@ -361,6 +372,9 @@ public sealed class WaylandHotkeyVerificationTests
     private sealed class FakeCoordinatePicker : ICoordinatePicker
     {
         public Task<(int X, int Y)?> PickCoordinateAsync() => Task.FromResult<(int X, int Y)?>(null);
+
+        public Task<((int StartX, int StartY) Start, (int EndX, int EndY) End)?> PickDragCoordinatesAsync() =>
+            Task.FromResult<((int StartX, int StartY) Start, (int EndX, int EndY) End)?>(null);
     }
 
     private sealed class FakeScreenBoundsProvider : IScreenBoundsProvider

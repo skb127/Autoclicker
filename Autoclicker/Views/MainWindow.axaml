@@ -4,9 +4,9 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:views="using:Autoclicker.Views"
         mc:Ignorable="d"
-        Width="860" Height="680"
-        MinWidth="680" MinHeight="520"
-        d:DesignWidth="860" d:DesignHeight="680"
+        Width="920" Height="720"
+        MinWidth="540" MinHeight="500"
+        d:DesignWidth="920" d:DesignHeight="720"
         x:Class="Autoclicker.Views.MainWindow"
         Icon="/Assets/avalonia-logo.ico"
         Title="Autoclicker">

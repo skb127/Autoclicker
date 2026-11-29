@@ -1,8 +1,24 @@
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Autoclicker.Core;
 
 namespace Autoclicker.Services;
+
+/// <summary>
+/// Thrown when the platform denies or cancels required input-injection or screen-sharing permissions
+/// (for example, cancelling the Wayland RemoteDesktop portal prompt).
+/// </summary>
+public sealed class InputPermissionException : Exception
+{
+    public string Title { get; }
+
+    public InputPermissionException(string title, string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Title = title;
+    }
+}
 
 /// <summary>
 /// Low-level platform input primitives. Higher-level behavior (double click, hold,

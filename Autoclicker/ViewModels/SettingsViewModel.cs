@@ -55,6 +55,23 @@ public partial class SettingsViewModel : ViewModelBase
 
     public bool HasStatusMessage => !string.IsNullOrEmpty(StatusMessage);
 
+    public bool IsGeneralTabSelected => SelectedTabIndex == (int)SettingsTab.General;
+
+    public bool IsEmergencyKeyTabSelected => SelectedTabIndex == (int)SettingsTab.EmergencyKey;
+
+    public bool IsLogsTabSelected => SelectedTabIndex == (int)SettingsTab.Logs;
+
+    public bool IsAboutTabSelected => SelectedTabIndex == (int)SettingsTab.About;
+
+    public string ActiveTabTitle => (SettingsTab)SelectedTabIndex switch
+    {
+        SettingsTab.General => "General",
+        SettingsTab.EmergencyKey => "Emergency Key",
+        SettingsTab.Logs => "Logs",
+        SettingsTab.About => "About",
+        _ => "Settings"
+    };
+
     // ─── General Tab ───────────────────────────────────────────────────
 
     [ObservableProperty] private ThemePreference _theme = ThemePreference.System;
@@ -92,6 +109,11 @@ public partial class SettingsViewModel : ViewModelBase
     public string StopCommand => _hotkeyListener.SetupInstructions;
 
     public string FixedStopKeyName => "ESC";
+
+    /// <summary>
+    /// True when Wayland manual setup is required and the shortcut has not yet been verified this session.
+    /// </summary>
+    public bool IsWaylandAttentionNeeded => RequiresManualSetup && !IsHotkeyReady;
 
     /// <summary>
     /// True when the panel was opened because the user needs to verify their Wayland shortcut
@@ -220,6 +242,7 @@ public partial class SettingsViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(RequiresManualSetup));
         OnPropertyChanged(nameof(IsHotkeyReady));
+        OnPropertyChanged(nameof(IsWaylandAttentionNeeded));
         OnPropertyChanged(nameof(IsPortalAvailable));
         OnPropertyChanged(nameof(StopCommand));
         OnPropertyChanged(nameof(IsWayland));
@@ -262,7 +285,7 @@ public partial class SettingsViewModel : ViewModelBase
     {
         IsRestoreConfirmationVisible = false;
         RestoreDefaultsRequested?.Invoke(this, EventArgs.Empty);
-        SetTransientStatus("Default settings restored ✔");
+        SetTransientStatus("Default settings restored");
     }
 
     // ─── Emergency Key Tab Commands ────────────────────────────────────
@@ -276,7 +299,7 @@ public partial class SettingsViewModel : ViewModelBase
         {
             _logger.LogInformation("Portal hotkey configured successfully");
             ShowVerificationRequired = false;
-            SetTransientStatus("Emergency shortcut configured via portal ✔");
+            SetTransientStatus("Emergency shortcut configured via portal");
             PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }
         else
@@ -305,7 +328,7 @@ public partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task CopyStopCommandAsync()
     {
-        await CopyToClipboardWithStatusAsync(StopCommand, "Stop command copied to clipboard ✔");
+        await CopyToClipboardWithStatusAsync(StopCommand, "Stop command copied to clipboard");
     }
 
     // ─── Logs Tab Commands ─────────────────────────────────────────────
@@ -314,7 +337,7 @@ public partial class SettingsViewModel : ViewModelBase
     private async Task CopyLogPathAsync()
     {
         if (!HasLogDirectory) return;
-        await CopyToClipboardWithStatusAsync(LogDirectory!, "Log path copied to clipboard ✔");
+        await CopyToClipboardWithStatusAsync(LogDirectory!, "Log path copied to clipboard");
     }
 
     [RelayCommand(CanExecute = nameof(HasLogDirectory))]
@@ -364,7 +387,7 @@ public partial class SettingsViewModel : ViewModelBase
         if (result.DeletedFiles > 0)
         {
             string freed = LogMaintenance.FormatBytes(result.FreedBytes);
-            SetTransientStatus($"Deleted {result.DeletedFiles} old log file(s), freed {freed} ✔");
+            SetTransientStatus($"Deleted {result.DeletedFiles} old log file(s), freed {freed}");
         }
         else if (result.Failed > 0)
         {
@@ -381,7 +404,7 @@ public partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task CopyDiagnosticsAsync()
     {
-        await CopyToClipboardWithStatusAsync(Diagnostics, "Diagnostic info copied to clipboard ✔");
+        await CopyToClipboardWithStatusAsync(Diagnostics, "Diagnostic info copied to clipboard");
     }
 
     [RelayCommand]
@@ -427,6 +450,15 @@ public partial class SettingsViewModel : ViewModelBase
         _desktopIntegration.SetAlwaysOnTop(value);
         _logger.LogInformation("AlwaysOnTop preference changed to {AlwaysOnTop}", value);
         PreferencesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    partial void OnSelectedTabIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsGeneralTabSelected));
+        OnPropertyChanged(nameof(IsEmergencyKeyTabSelected));
+        OnPropertyChanged(nameof(IsLogsTabSelected));
+        OnPropertyChanged(nameof(IsAboutTabSelected));
+        OnPropertyChanged(nameof(ActiveTabTitle));
     }
 
     partial void OnShowVerificationRequiredChanged(bool value)

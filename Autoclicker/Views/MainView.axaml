@@ -1,232 +1,489 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:Autoclicker.ViewModels"
+             xmlns:core="clr-namespace:Autoclicker.Core"
              xmlns:controls="clr-namespace:Autoclicker.Controls"
              xmlns:views="clr-namespace:Autoclicker.Views"
              xmlns:viewControls="clr-namespace:Autoclicker.Views.Controls"
              x:Class="Autoclicker.Views.MainView"
              x:DataType="vm:MainViewModel">
     <Grid>
-        <!-- Main Application Content inside ScrollViewer -->
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,*,Auto,Auto" Margin="20">
+        <!-- ═══════ Main Workspace: Top Bar + Stretching Two-Column Grid + Anchored Footer ═══════ -->
+        <Grid RowDefinitions="Auto,*,Auto" Margin="20,16,20,18">
 
-                <!-- ═══════ Header: Title & Settings Gear Button ═══════ -->
-                <Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
-                    <TextBlock Grid.ColumnSpan="2"
-                               Text="Cross-platform Autoclicker"
-                               FontSize="24"
-                               HorizontalAlignment="Center"
+            <!-- ─── Row 0: Compact Header Bar ─── -->
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+                <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Autoclicker"
+                               FontSize="19"
+                               FontWeight="SemiBold"
+                               Margin="0,0,10,0"
                                VerticalAlignment="Center" />
+                    <TextBlock Text="Sequence &amp; loop automation"
+                               Classes="muted"
+                               VerticalAlignment="Center"
+                               Margin="0,2,0,0" />
+                </WrapPanel>
 
-                    <Panel Grid.Column="1" VerticalAlignment="Center">
-                        <Button Classes="icon"
-                                Command="{Binding OpenSettingsCommand}"
-                                IsEnabled="{Binding !IsClicking}"
-                                ToolTip.Tip="Settings (general, emergency key, logs, about)"
-                                AutomationProperties.Name="Settings">
-                            <PathIcon Data="{StaticResource SettingsGearGeometry}" Width="18" Height="18" />
-                        </Button>
-                        <Ellipse Width="9"
-                                 Height="9"
-                                 Fill="Orange"
-                                 HorizontalAlignment="Right"
-                                 VerticalAlignment="Top"
-                                 Margin="0,2,2,0"
-                                 IsHitTestVisible="False"
-                                 IsVisible="{Binding IsEmergencyKeyPending}" />
-                    </Panel>
-                </Grid>
+                <Panel Grid.Column="1" VerticalAlignment="Center">
+                    <Button Classes="icon"
+                            Command="{Binding OpenSettingsCommand}"
+                            IsEnabled="{Binding !IsClicking}"
+                            ToolTip.Tip="Settings (general, emergency key, logs, about)"
+                            AutomationProperties.Name="Settings">
+                        <PathIcon Data="{StaticResource SettingsGearGeometry}" Width="18" Height="18" />
+                    </Button>
+                    <Ellipse Width="8"
+                             Height="8"
+                             Fill="#F59E0B"
+                             HorizontalAlignment="Right"
+                             VerticalAlignment="Top"
+                             Margin="0,3,3,0"
+                             IsHitTestVisible="False"
+                             IsVisible="{Binding IsEmergencyKeyPending}" />
+                </Panel>
+            </Grid>
 
-                <!-- ═══════ Left Column: Configuration Expanders ═══════ -->
-                <StackPanel Grid.Row="1" Grid.Column="0" Spacing="10" Margin="0,0,10,0">
+            <!-- ─── Row 1: Adaptive Workspace (2 Columns on wide/tall, Single Column / Scrollable when compact) ─── -->
+            <ScrollViewer x:Name="WorkspaceScrollViewer"
+                          Grid.Row="1"
+                          VerticalScrollBarVisibility="Disabled"
+                          HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="WorkspaceGrid"
+                      ColumnDefinitions="1.32*,1*"
+                      RowDefinitions="*"
+                      ColumnSpacing="16"
+                      RowSpacing="14">
 
-                    <!-- 1. Interval & Repetitions -->
-                    <Expander Header="Interval &amp; Repetitions" IsExpanded="True" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="8">
-                            <TextBlock Text="Interval / Min interval (ms):"
-                                       ToolTip.Tip="Measured start-to-start between consecutive actions." />
-                            <controls:IntegerUpDown IntValue="{Binding MinIntervalMs}" Minimum="1" Maximum="60000"
-                                                    Increment="50" IsEnabled="{Binding !IsClicking}" />
+                    <!-- ═══════ Primary Task: Step Builder + Click Sequence ═══════ -->
+                    <Grid x:Name="SequencePaneGrid"
+                          Grid.Row="0"
+                          Grid.Column="0"
+                          RowDefinitions="Auto,*"
+                          RowSpacing="14">
 
-                            <CheckBox Content="Randomize interval (range)"
-                                      IsChecked="{Binding RandomizeInterval}"
-                                      IsEnabled="{Binding !IsClicking}" />
-
-                            <StackPanel Spacing="4" IsVisible="{Binding RandomizeInterval}">
-                                <TextBlock Text="Max interval (ms):" />
-                                <controls:IntegerUpDown IntValue="{Binding MaxIntervalMs}"
-                                                        Minimum="{Binding MinIntervalMs}" Maximum="60000"
-                                                        Increment="50" IsEnabled="{Binding !IsClicking}" />
-                            </StackPanel>
-
-                            <TextBlock FontSize="11" Foreground="Gray" TextWrapping="Wrap"
-                                       Text="ℹ️ Start-to-start timing: the interval is measured from the start of one action to the start of the next. If a hold or human movement takes longer than the interval, the next action starts immediately after." />
-
-                            <TextBlock Text="Repetitions (0 = Infinite Loop):" Margin="0,4,0,0" />
-                            <controls:IntegerUpDown IntValue="{Binding Repetitions}" Minimum="0" Maximum="9999"
-                                                    Increment="1" IsEnabled="{Binding !IsClicking}" />
-                        </StackPanel>
-                    </Expander>
-
-                    <!-- 2. Click Action & Button -->
-                    <Expander Header="Click Action &amp; Button" IsExpanded="True" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="8">
-                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                                <StackPanel Grid.Column="0" Spacing="4">
-                                    <TextBlock Text="Mouse Button:" />
-                                    <ComboBox ItemsSource="{Binding AvailableButtons}"
-                                              SelectedItem="{Binding SelectedButton}"
-                                              IsEnabled="{Binding CanSelectMouseButton}"
-                                              HorizontalAlignment="Stretch" />
+                        <!-- 1A. Step Builder / Live Step Editor -->
+                        <Border Grid.Row="0"
+                                Classes="panel"
+                                Classes.editing="{Binding IsEditingStep}">
+                        <StackPanel Spacing="9">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                    <PathIcon Data="{StaticResource EditPencilGeometry}"
+                                              Width="14"
+                                              Height="14"
+                                              Foreground="{DynamicResource SystemControlHighlightAccentBrush}"
+                                              IsVisible="{Binding IsEditingStep}"
+                                              VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding EditingStepHeaderText}"
+                                               Classes="section-title"
+                                               VerticalAlignment="Center" />
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Spacing="4">
-                                    <TextBlock Text="Action Type:" />
+                                <TextBlock Grid.Column="1"
+                                           Text="Configure &amp; add to sequence"
+                                           Classes="muted"
+                                           IsVisible="{Binding !IsEditingStep}"
+                                           VerticalAlignment="Center" />
+
+                                <Button Grid.Column="1"
+                                        Content="Done"
+                                        Command="{Binding DeselectStepCommand}"
+                                        IsVisible="{Binding IsEditingStep}"
+                                        Padding="10,3"
+                                        FontSize="12"
+                                        ToolTip.Tip="Finish editing this step and return to New Step mode (Esc)" />
+                            </Grid>
+
+                            <!-- Causal reading order: 1) Action type -> 2) Mouse button -->
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                <StackPanel Grid.Column="0" Spacing="4">
+                                    <TextBlock Text="Action type" Classes="field-label" />
                                     <ComboBox ItemsSource="{Binding AvailableActions}"
                                               SelectedItem="{Binding SelectedAction}"
                                               IsEnabled="{Binding !IsClicking}"
                                               HorizontalAlignment="Stretch" />
                                 </StackPanel>
+
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock Text="Mouse button" Classes="field-label" />
+                                    <ComboBox ItemsSource="{Binding AvailableButtons}"
+                                              SelectedItem="{Binding SelectedButton}"
+                                              IsEnabled="{Binding CanSelectMouseButton}"
+                                              HorizontalAlignment="Stretch" />
+                                </StackPanel>
                             </Grid>
 
-                            <StackPanel Spacing="4" IsVisible="{Binding IsHoldSelected}">
-                                <TextBlock Text="Hold duration (ms):" />
-                                <controls:IntegerUpDown IntValue="{Binding HoldMs}" Minimum="1" Maximum="60000"
-                                                        Increment="50" IsEnabled="{Binding !IsClicking}" />
+                            <!-- Conditional Hold duration -->
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10" IsVisible="{Binding IsHoldSelected}">
+                                <StackPanel Grid.Column="0" Spacing="4">
+                                    <TextBlock Text="Hold duration (ms)" Classes="field-label" />
+                                    <controls:IntegerUpDown IntValue="{Binding HoldMs}"
+                                                            Minimum="1" Maximum="60000"
+                                                            Increment="50"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="1"
+                                           Classes="muted"
+                                           VerticalAlignment="Bottom"
+                                           Margin="0,0,0,5"
+                                           Text="Keeps the button pressed before releasing." />
+                            </Grid>
+
+                            <!-- Per-step Repeats & Post-action Delay -->
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                <StackPanel Grid.Column="0" Spacing="4">
+                                    <TextBlock Text="Step repeats (×N)" Classes="field-label" />
+                                    <controls:IntegerUpDown IntValue="{Binding StepRepeatCount}"
+                                                            Minimum="1" Maximum="999"
+                                                            Increment="1"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock Text="Delay after step (ms)"
+                                               Classes="field-label"
+                                               ToolTip.Tip="0 = use global start-to-start interval. Greater than 0 = full pause after releasing the mouse button." />
+                                    <controls:IntegerUpDown IntValue="{Binding StepDelayAfterMs}"
+                                                            Minimum="0" Maximum="60000"
+                                                            Increment="50"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Separator Margin="0,2" Opacity="0.4" />
+
+                            <!-- Coordinate Capture & Manual Entry (directly paired with the action controls above) -->
+                            <StackPanel Spacing="7">
+                                <Button Command="{Binding CaptureCoordinateCommand}"
+                                        IsVisible="{Binding !IsEditingStep}"
+                                        IsEnabled="{Binding !IsClicking}"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Center"
+                                        Padding="12,7">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource TargetCrosshairGeometry}" Width="15" Height="15" />
+                                        <TextBlock Text="{Binding CaptureButtonText}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Command="{Binding RecaptureSelectedStepCommand}"
+                                        IsVisible="{Binding IsEditingStep}"
+                                        IsEnabled="{Binding CanRecaptureSelectedStep}"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Center"
+                                        Padding="12,7">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource RefreshGeometry}" Width="15" Height="15" />
+                                        <TextBlock Text="{Binding RecaptureButtonText}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Grid ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="6"
+                                      IsVisible="{Binding IsManualCoordinateEntryVisible}">
+                                    <TextBlock Grid.Column="0" Text="X" Classes="field-label" VerticalAlignment="Center" />
+                                    <controls:IntegerUpDown Grid.Column="1"
+                                                            IntValue="{Binding ManualX}"
+                                                            Minimum="-32768" Maximum="32767"
+                                                            Increment="1"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                    <TextBlock Grid.Column="2" Text="Y" Classes="field-label" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                    <controls:IntegerUpDown Grid.Column="3"
+                                                            IntValue="{Binding ManualY}"
+                                                            Minimum="-32768" Maximum="32767"
+                                                            Increment="1"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                    <Button Grid.Column="4"
+                                            Content="{Binding ManualSubmitButtonText}"
+                                            Command="{Binding SubmitManualCoordinatesCommand}"
+                                            IsEnabled="{Binding !IsClicking}"
+                                            ToolTip.Tip="{Binding ManualSubmitToolTip}"
+                                            Padding="12,6" />
+                                </Grid>
+
+                                <TextBlock Classes="muted"
+                                           IsVisible="{Binding IsDragSelected}"
+                                           Text="Drag uses the Left button and two-click screen capture (1/2 Start → 2/2 End)." />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 1B. Sequence List Region (Stretches vertically in tall desktop mode, fixed comfortable height in scroll mode) -->
+                    <Grid x:Name="SequenceListGrid" Grid.Row="1" RowDefinitions="Auto,*,Auto" RowSpacing="8">
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="Click Sequence" Classes="section-title" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding SequenceCountText}"
+                                           Classes="muted tabular"
+                                           VerticalAlignment="Center"
+                                           Margin="0,1,0,0" />
                             </StackPanel>
 
-                            <TextBlock FontSize="11" Foreground="Gray" TextWrapping="Wrap"
-                                       IsVisible="{Binding IsDragSelected}"
-                                       Text="ℹ️ Drag mode (Left button only) presses at the 1st coordinate, drags through the subsequent coordinates in the pattern, and releases at the final point (requires at least 2 coordinates)." />
-                        </StackPanel>
-                    </Expander>
-
-                    <!-- 3. Movement & Jitter -->
-                    <Expander Header="Movement &amp; Jitter" IsExpanded="True" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="8">
-                            <CheckBox Content="Human-like mouse movement (WindMouse)"
-                                      IsChecked="{Binding HumanMovement}"
-                                      IsEnabled="{Binding !IsClicking}" />
-
-                            <StackPanel Spacing="4" IsVisible="{Binding HumanMovement}">
-                                <TextBlock Text="Movement speed:" />
-                                <ComboBox ItemsSource="{Binding AvailableSpeeds}"
-                                          SelectedItem="{Binding MovementSpeed}"
-                                          IsEnabled="{Binding !IsClicking}"
-                                          HorizontalAlignment="Stretch" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                <Button Content="Apply to All"
+                                        Command="{Binding ApplyToAllStepsCommand}"
+                                        IsEnabled="{Binding CanApplyToAllSteps}"
+                                        FontSize="12"
+                                        Padding="10,4"
+                                        ToolTip.Tip="Apply current action, button, repeats, and delay to all steps in the sequence" />
+                                <Button Content="Clear"
+                                        Command="{Binding ClearPatternCommand}"
+                                        IsEnabled="{Binding CanClearSteps}"
+                                        FontSize="12"
+                                        Padding="10,4"
+                                        ToolTip.Tip="Remove all steps from the sequence" />
                             </StackPanel>
+                        </Grid>
 
-                            <Border Background="#33FFA500" BorderBrush="Orange" BorderThickness="1"
-                                    CornerRadius="4" Padding="8"
-                                    IsVisible="{Binding IsShortIntervalWarningVisible}">
-                                <TextBlock FontSize="11" TextWrapping="Wrap"
-                                           Text="⚠️ Human-like movement typically takes 150–450 ms per stroke. Because your interval is under 300 ms, the effective pace will be limited by the movement duration." />
-                            </Border>
-
-                            <TextBlock Text="Coordinate jitter (± px, 0 = exact):" Margin="0,4,0,0" />
-                            <controls:IntegerUpDown IntValue="{Binding JitterPx}" Minimum="0" Maximum="50"
-                                                    Increment="1" IsEnabled="{Binding !IsClicking}" />
-                        </StackPanel>
-                    </Expander>
-                </StackPanel>
-
-                <!-- ═══════ Right Column: Pattern Sequence ═══════ -->
-                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="10" Margin="10,0,0,0">
-                    <Expander Header="Click Sequence (Pattern)" IsExpanded="True" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="8">
-                            <TextBlock FontSize="11" Foreground="Gray" TextWrapping="Wrap"
-                                       Text="Tip: Drag and drop coordinates to reorder, or press Delete to remove the selected item." />
-
+                        <Panel x:Name="PatternListBoxHost" Grid.Row="1">
                             <ListBox x:Name="PatternListBox"
                                      ItemsSource="{Binding ClickPatterns}"
                                      SelectedIndex="{Binding SelectedPatternIndex}"
                                      DragDrop.AllowDrop="True"
                                      Focusable="True"
-                                     Height="220">
+                                     CornerRadius="12"
+                                     BorderThickness="1"
+                                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                                     HorizontalAlignment="Stretch"
+                                     VerticalAlignment="Stretch">
                                 <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="⠿" Foreground="Gray" VerticalAlignment="Center" />
-                                            <TextBlock Text="X:" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding X}" />
-                                            <TextBlock Text="  Y:" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding Y}" />
-                                        </StackPanel>
+                                    <DataTemplate x:DataType="core:ClickStep">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="2,2">
+                                            <PathIcon Grid.Column="0"
+                                                      Data="{StaticResource DragGripGeometry}"
+                                                      Width="14"
+                                                      Height="14"
+                                                      Opacity="0.45"
+                                                      VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ActionSummary}"
+                                                           FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding CoordinatesSummary}"
+                                                           Classes="tabular"
+                                                           Opacity="0.82"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2"
+                                                        Orientation="Horizontal"
+                                                        Spacing="4"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding HasCustomDelay}">
+                                                <PathIcon Data="{StaticResource ClockDelayGeometry}"
+                                                          Width="12"
+                                                          Height="12"
+                                                          Opacity="0.72"
+                                                          VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding DelaySummary}"
+                                                           Classes="tabular"
+                                                           FontSize="11.5"
+                                                           Opacity="0.78"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Grid>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
-                                <Button Grid.Column="0" Content="▲ Up"
-                                        Command="{Binding MovePatternUpCommand}"
-                                        IsEnabled="{Binding CanMovePatternUp}"
-                                        ToolTip.Tip="Move selected coordinate up" />
-                                <Button Grid.Column="1" Content="▼ Down"
-                                        Command="{Binding MovePatternDownCommand}"
-                                        IsEnabled="{Binding CanMovePatternDown}"
-                                        ToolTip.Tip="Move selected coordinate down" />
-                                <Button Grid.Column="2" Content="✕ Remove Selected"
-                                        Command="{Binding RemoveSelectedPatternCommand}"
-                                        IsEnabled="{Binding CanRemoveSelectedPattern}"
-                                        HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Center" />
-                            </Grid>
+                            <StackPanel IsVisible="{Binding !HasSteps}"
+                                        IsHitTestVisible="False"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Spacing="6"
+                                        Margin="24,16">
+                                <PathIcon Data="{StaticResource SequenceEmptyGeometry}"
+                                          Width="20"
+                                          Height="20"
+                                          Opacity="0.38"
+                                          HorizontalAlignment="Center" />
+                                <TextBlock Text="No steps in sequence"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Opacity="0.84"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="Choose an action above, then capture a screen point or enter X, Y."
+                                           Classes="muted"
+                                           TextAlignment="Center"
+                                           MaxWidth="280"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Panel>
 
-                            <Button Content="Add Coordinate to Pattern"
-                                    Command="{Binding CaptureCoordinateCommand}"
-                                    IsEnabled="{Binding !IsClicking}"
-                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                        <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,Auto,*" ColumnSpacing="6">
+                            <Button Grid.Column="0"
+                                    Command="{Binding MovePatternUpCommand}"
+                                    IsEnabled="{Binding CanMovePatternUp}"
+                                    Padding="8,5"
+                                    ToolTip.Tip="Move selected step up"
+                                    AutomationProperties.Name="Move step up">
+                                <PathIcon Data="{StaticResource ChevronUpGeometry}" Width="14" Height="14" />
+                            </Button>
+                            <Button Grid.Column="1"
+                                    Command="{Binding MovePatternDownCommand}"
+                                    IsEnabled="{Binding CanMovePatternDown}"
+                                    Padding="8,5"
+                                    ToolTip.Tip="Move selected step down"
+                                    AutomationProperties.Name="Move step down">
+                                <PathIcon Data="{StaticResource ChevronDownGeometry}" Width="14" Height="14" />
+                            </Button>
+                            <Button Grid.Column="2"
+                                    Command="{Binding RecaptureSelectedStepCommand}"
+                                    IsEnabled="{Binding CanRecaptureSelectedStep}"
+                                    Padding="10,5"
+                                    ToolTip.Tip="Re-capture coordinates on screen for the selected step">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <PathIcon Data="{StaticResource RefreshGeometry}" Width="13" Height="13" />
+                                    <TextBlock Text="Re-capture" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="3"
+                                    Command="{Binding RemoveSelectedPatternCommand}"
+                                    IsEnabled="{Binding CanRemoveSelectedPattern}"
+                                    Padding="10,5"
+                                    ToolTip.Tip="Remove selected step (Delete)">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <PathIcon Data="{StaticResource TrashRemoveGeometry}" Width="13" Height="13" />
+                                    <TextBlock Text="Remove" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock x:Name="SequenceHintText"
+                                       Grid.Column="4"
+                                       Text="Drag to reorder · Click to edit"
+                                       Classes="muted"
+                                       TextWrapping="NoWrap"
+                                       TextTrimming="CharacterEllipsis"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Grid>
+                </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="6">
-                                <TextBlock Grid.Column="0" Text="X:" VerticalAlignment="Center" />
-                                <controls:IntegerUpDown Grid.Column="1"
-                                                        IntValue="{Binding ManualX}"
-                                                        Minimum="-32768" Maximum="32767"
-                                                        Increment="1"
-                                                        IsEnabled="{Binding !IsClicking}" />
-                                <TextBlock Grid.Column="2" Text="Y:" VerticalAlignment="Center" />
-                                <controls:IntegerUpDown Grid.Column="3"
-                                                        IntValue="{Binding ManualY}"
-                                                        Minimum="-32768" Maximum="32767"
-                                                        Increment="1"
-                                                        IsEnabled="{Binding !IsClicking}" />
-                                <Button Grid.Column="4" Content="+ Add"
-                                        Command="{Binding AddManualCoordinateCommand}"
-                                        IsEnabled="{Binding !IsClicking}"
-                                        ToolTip.Tip="Add manual screen coordinate" />
-                            </Grid>
+                <!-- ═══════ Secondary Panel: Global Loop & Movement Settings ═══════ -->
+                <ScrollViewer x:Name="GlobalsScrollViewer"
+                              Grid.Row="0"
+                              Grid.Column="1"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Spacing="14">
 
-                            <Button Content="Clear Pattern"
-                                    Command="{Binding ClearPatternCommand}"
-                                    IsEnabled="{Binding !IsClicking}"
-                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                        <!-- 2A. Global Loop Timing -->
+                        <Border Classes="panel">
+                            <StackPanel Spacing="9">
+                                <TextBlock Text="Loop Timing" Classes="section-title" />
+
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Interval / Min interval (ms)"
+                                               Classes="field-label"
+                                               ToolTip.Tip="Measured start-to-start between actions when a step's own delay is 0." />
+                                    <controls:IntegerUpDown IntValue="{Binding MinIntervalMs}"
+                                                            Minimum="1" Maximum="60000"
+                                                            Increment="50"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+
+                                <CheckBox Content="Randomize interval (range)"
+                                          IsChecked="{Binding RandomizeInterval}"
+                                          IsEnabled="{Binding !IsClicking}" />
+
+                                <StackPanel Spacing="4" IsVisible="{Binding RandomizeInterval}">
+                                    <TextBlock Text="Max interval (ms)" Classes="field-label" />
+                                    <controls:IntegerUpDown IntValue="{Binding MaxIntervalMs}"
+                                                            Minimum="{Binding MinIntervalMs}" Maximum="60000"
+                                                            Increment="50"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+
+                                <TextBlock Classes="muted"
+                                           Text="Start-to-start cadence when a step's delay is 0. If a hold or trajectory takes longer than the interval, the next step runs immediately." />
+
+                                <Separator Margin="0,2" Opacity="0.4" />
+
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Loop repetitions (0 = Infinite)" Classes="field-label" />
+                                    <controls:IntegerUpDown IntValue="{Binding Repetitions}"
+                                                            Minimum="0" Maximum="9999"
+                                                            Increment="1"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 2B. Global Cursor Movement & Jitter -->
+                        <Border Classes="panel">
+                            <StackPanel Spacing="9">
+                                <TextBlock Text="Cursor Movement" Classes="section-title" />
+
+                                <CheckBox Content="Human-like movement (WindMouse)"
+                                          IsChecked="{Binding HumanMovement}"
+                                          IsEnabled="{Binding !IsClicking}" />
+
+                                <StackPanel Spacing="4" IsVisible="{Binding HumanMovement}">
+                                    <TextBlock Text="Movement speed" Classes="field-label" />
+                                    <ComboBox ItemsSource="{Binding AvailableSpeeds}"
+                                              SelectedItem="{Binding MovementSpeed}"
+                                              IsEnabled="{Binding !IsClicking}"
+                                              HorizontalAlignment="Stretch" />
+                                </StackPanel>
+
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                      IsVisible="{Binding IsShortIntervalWarningVisible}"
+                                      Margin="0,2">
+                                    <PathIcon Grid.Column="0"
+                                              Data="{StaticResource WarningTriangleGeometry}"
+                                              Width="15"
+                                              Height="15"
+                                              Foreground="#F59E0B"
+                                              VerticalAlignment="Top"
+                                              Margin="0,2,0,0" />
+                                    <TextBlock Grid.Column="1"
+                                               Classes="muted"
+                                               Opacity="0.88"
+                                               Text="Human-like trajectories take ~150–450 ms per stroke, so intervals below 300 ms will be paced by travel time." />
+                                </Grid>
+
+                                <Separator Margin="0,2" Opacity="0.4" />
+
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Coordinate jitter (± px, 0 = exact)" Classes="field-label" />
+                                    <controls:IntegerUpDown IntValue="{Binding JitterPx}"
+                                                            Minimum="0" Maximum="50"
+                                                            Increment="1"
+                                                            IsEnabled="{Binding !IsClicking}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+                </Grid>
+            </ScrollViewer>
+
+            <!-- ─── Row 2: Anchored Wayland Status & Execution Controls ─── -->
+            <StackPanel Grid.Row="2" Spacing="12" Margin="0,14,0,0">
+
+                <!-- 1. Pending state: amber verification bar -->
+                <Border IsVisible="{Binding IsEmergencyKeyPending}"
+                        Background="#1FF59E0B"
+                        BorderBrush="#F59E0B"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="14,10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <PathIcon Grid.Column="0"
+                                  Data="{StaticResource WarningTriangleGeometry}"
+                                  Width="18"
+                                  Height="18"
+                                  Foreground="#F59E0B"
+                                  VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Emergency stop key not verified"
+                                       FontWeight="SemiBold"
+                                       FontSize="13" />
+                            <TextBlock Classes="muted"
+                                       Opacity="0.86"
+                                       Text="On Wayland, press your configured system shortcut once per session to unlock Start." />
                         </StackPanel>
-                    </Expander>
-                </StackPanel>
 
-                <!-- ═══════ Wayland Emergency Key Status Banner (only visible on Wayland) ═══════ -->
-
-                <!-- 1. Pending state: prominent orange banner explaining why Start is disabled -->
-                <Border Grid.Row="2" Grid.ColumnSpan="2" Grid.Column="0"
-                        IsVisible="{Binding IsEmergencyKeyPending}"
-                        Background="#33FFA500"
-                        BorderBrush="Orange"
-                        BorderThickness="2"
-                        CornerRadius="6"
-                        Padding="14,12"
-                        Margin="0,14,0,0">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-                        <StackPanel Grid.Column="0" Spacing="4">
-                            <TextBlock Text="⚠️ Emergency stop key not verified"
-                                       FontWeight="Bold"
-                                       FontSize="14" />
-                            <TextBlock FontSize="12"
-                                       TextWrapping="Wrap"
-                                       Text="On Wayland, Autoclicker can't listen for a stop key by itself. Start is disabled until you press your system shortcut once (required every session)." />
-                        </StackPanel>
-
-                        <Button Grid.Column="1"
+                        <Button Grid.Column="2"
                                 Content="Set up…"
                                 Command="{Binding OpenEmergencyKeySettingsCommand}"
                                 FontWeight="SemiBold"
@@ -236,27 +493,31 @@
                 </Border>
 
                 <!-- 2. Ready state: compact green confirmation bar -->
-                <Border Grid.Row="2" Grid.ColumnSpan="2" Grid.Column="0"
-                        IsVisible="{Binding IsWaylandEmergencyKeyReady}"
-                        Background="#1E22C55E"
+                <Border IsVisible="{Binding IsWaylandEmergencyKeyReady}"
+                        Background="#1A22C55E"
                         BorderBrush="#22C55E"
                         BorderThickness="1"
-                        CornerRadius="5"
-                        Padding="12,8"
-                        Margin="0,14,0,0">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <TextBlock Text="✔ Emergency stop active"
-                                       Foreground="#22C55E"
-                                       FontWeight="Bold"
+                        CornerRadius="12"
+                        Padding="12,8">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0"
+                                  Data="{StaticResource CheckCircleGeometry}"
+                                  Width="16"
+                                  Height="16"
+                                  Foreground="#22C55E"
+                                  VerticalAlignment="Center" />
+                        <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Emergency stop active"
+                                       FontWeight="SemiBold"
+                                       FontSize="12.5"
+                                       Margin="0,0,8,0"
                                        VerticalAlignment="Center" />
-                            <TextBlock Text="— press your shortcut at any time to stop."
-                                       FontSize="12"
-                                       Opacity="0.85"
+                            <TextBlock Text="Press your shortcut at any time to stop."
+                                       Classes="muted"
                                        VerticalAlignment="Center" />
-                        </StackPanel>
+                        </WrapPanel>
 
-                        <Button Grid.Column="1"
+                        <Button Grid.Column="2"
                                 Content="Settings"
                                 Command="{Binding OpenEmergencyKeySettingsCommand}"
                                 FontSize="12"
@@ -265,23 +526,37 @@
                     </Grid>
                 </Border>
 
-                <!-- ═══════ Start / Stop Buttons ═══════ -->
-                <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Grid.Column="0" Orientation="Horizontal"
-                            HorizontalAlignment="Center" Spacing="20" Margin="0,20,0,0">
-                    <Button Content="Start Autoclick"
+                <!-- 3. Primary Start / Stop Execution Bar -->
+                <StackPanel Orientation="Horizontal"
+                            HorizontalAlignment="Center"
+                            Spacing="12">
+                    <Button Classes="accent"
                             Command="{Binding StartAutoclickCommand}"
                             IsEnabled="{Binding CanStartAutoclick}"
                             ToolTip.Tip="{Binding StartDisabledReason}"
                             ToolTip.ShowOnDisabled="True"
-                            Width="160" HorizontalContentAlignment="Center" />
+                            MinWidth="180"
+                            Padding="18,9"
+                            HorizontalContentAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource PlayStartGeometry}" Width="14" Height="14" />
+                            <TextBlock Text="Start Autoclick" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
 
-                    <Button Content="Stop (Or press ESCAPE)"
-                            Command="{Binding StopAutoclickCommand}"
+                    <Button Command="{Binding StopAutoclickCommand}"
                             IsEnabled="{Binding IsClicking}"
-                            Width="180" HorizontalContentAlignment="Center" />
+                            MinWidth="160"
+                            Padding="16,9"
+                            HorizontalContentAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource StopSquareGeometry}" Width="13" Height="13" />
+                            <TextBlock Text="Stop (ESC)" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
-            </Grid>
-        </ScrollViewer>
+            </StackPanel>
+        </Grid>
 
         <!-- ═══════ Settings Modal Overlay ═══════ -->
         <views:SettingsView DataContext="{Binding Settings}"

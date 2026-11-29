@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Autoclicker.Services;
 
 /// <summary>
-/// Abstraction for loading and saving application settings and the coordinate pattern.
+/// Abstraction for loading and saving application settings and the step sequence.
 /// </summary>
 public interface ISettingsStore
 {
@@ -60,10 +60,18 @@ public sealed class SettingsStore : ISettingsStore
                 return new AppSettings();
             }
 
+            if (loaded.Steps is { Length: > 0 } steps)
+            {
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    steps[i] = steps[i].Normalize();
+                }
+            }
+
             _logger.LogInformation(
-                "Loaded settings from {SettingsFilePath} (PatternCount={PatternCount}, Action={Action}, Button={Button}, MinIntervalMs={MinIntervalMs}, MaxIntervalMs={MaxIntervalMs}, Randomize={RandomizeInterval}, Repetitions={Repetitions}, HumanMovement={HumanMovement})",
+                "Loaded settings from {SettingsFilePath} (StepCount={StepCount}, Action={Action}, Button={Button}, MinIntervalMs={MinIntervalMs}, MaxIntervalMs={MaxIntervalMs}, Randomize={RandomizeInterval}, Repetitions={Repetitions}, HumanMovement={HumanMovement})",
                 _settingsFilePath,
-                loaded.Pattern?.Count ?? 0,
+                loaded.Steps?.Length ?? 0,
                 loaded.Action,
                 loaded.Button,
                 loaded.MinIntervalMs,
@@ -97,9 +105,9 @@ public sealed class SettingsStore : ISettingsStore
             File.Move(tempPath, _settingsFilePath, overwrite: true);
 
             _logger.LogInformation(
-                "Saved settings to {SettingsFilePath} (PatternCount={PatternCount})",
+                "Saved settings to {SettingsFilePath} (StepCount={StepCount})",
                 _settingsFilePath,
-                settings.Pattern?.Count ?? 0);
+                settings.Steps?.Length ?? 0);
         }
         catch (Exception ex)
         {

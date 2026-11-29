@@ -4,12 +4,14 @@ Cross-platform desktop autoclicker built with **Avalonia UI** and **.NET 8** for
 
 ## Features
 
-- **Coordinate Pattern:** Capture multiple screen coordinates (`ESC` to cancel) and reorder them via **Drag & Drop** or the **▲ / ▼** buttons.
-- **Actions & Buttons:**
+- **Mixed Step Sequences:** Combine different operations in a single loop — e.g. `Right · Click` → `Left · DoubleClick` → `Left · Click ×2` → `Drag (Start → End)` — capture coordinates on screen (`ESC` or right-click to cancel), click any step in the list to edit it live (`Done` / `ESC`), or reorder via **Drag & Drop** and **▲ / ▼**.
+- **Actions, Buttons & Per-Step Controls:**
   - **Buttons:** `Left`, `Right`, `Middle`.
-  - **Actions:** `Click`, `DoubleClick`, `Hold` (press for X ms), and `Drag` (left-button drag across ≥ 2 points).
-- **Natural Timing & Movement:**
-  - Fixed interval or randomized `[Min, Max]` ms range (measured start-to-start).
+  - **Actions:** `Click`, `DoubleClick`, `Hold` (press for X ms), and `Drag` (left-button two-click screen capture from `Start` to `End` with live guide line).
+  - **Per-Step Repeat (`×N`):** Repeat an individual step `1..999` times before advancing to the next step.
+- **Hybrid Timing & Human-Like Movement:**
+  - **Global interval (`Delay after = 0`):** Fixed or randomized `[Min, Max]` ms range measured start-to-start.
+  - **Per-step post-action delay (`Delay after > 0`):** Waits the full configured ms duration *after* releasing the mouse button.
   - Optional **Human-like movement (WindMouse)** (`Slow`, `Normal`, `Fast`) and **Coordinate Jitter** (`± px`).
 - **Settings Panel (⚙️):**
   - **General:** Theme (`System`, `Light`, `Dark`), full-screen start countdown (`0`, `3`, `5 s`), `Always on top`, and **Restore default settings** (preserves your coordinate pattern).

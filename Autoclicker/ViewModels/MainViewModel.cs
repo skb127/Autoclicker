@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autoclicker.Core;
+using Autoclicker.Platforms.Common;
 using Autoclicker.Services;
 using Autoclicker.Views.Controls;
 using Avalonia;
@@ -17,11 +18,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Autoclicker.ViewModels;
-
-/// <summary>
-/// Represents a 2D screen coordinate in the click sequence pattern.
-/// </summary>
-public record Coordinate(int X, int Y);
 
 public partial class MainViewModel : ViewModelBase
 {
@@ -37,6 +33,8 @@ public partial class MainViewModel : ViewModelBase
 
     private CancellationTokenSource? _clickCts;
     private bool _isLoadingSettings;
+    private bool _isSyncingStepSelection;
+    private bool _isUpdatingSelectedStep;
 
     public event EventHandler<int>? CoordinateAdded;
 
@@ -70,6 +68,10 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty] private int _holdMs = 200;
 
+    [ObservableProperty] private int _stepRepeatCount = 1;
+
+    [ObservableProperty] private int _stepDelayAfterMs;
+
     // ─── Movement & Jitter ─────────────────────────────────────────────
 
     [ObservableProperty] private int _jitterPx;
@@ -92,7 +94,7 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty] private bool _canStartAutoclick;
 
-    public ObservableCollection<Coordinate> ClickPatterns { get; } = [];
+    public ObservableCollection<ClickStep> ClickPatterns { get; } = [];
 
     // ─── ComboBox Option Lists ─────────────────────────────────────────
 
@@ -126,11 +128,57 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>True when the user selects Drag as the click action.</summary>
     public bool IsDragSelected => SelectedAction == ClickActionKind.Drag;
 
+    /// <summary>True when manual 1-point coordinate entry should be displayed.</summary>
+    public bool IsManualCoordinateEntryVisible => !IsDragSelected;
+
+    /// <summary>True when at least one step exists in the sequence.</summary>
+    public bool HasSteps => ClickPatterns.Count > 0;
+
+    /// <summary>Human-readable step count badge shown in the sequence header.</summary>
+    public string SequenceCountText =>
+        ClickPatterns.Count == 1 ? "1 step" : $"{ClickPatterns.Count} steps";
+
+    /// <summary>True when the sequence can be cleared.</summary>
+    public bool CanClearSteps => !IsClicking && ClickPatterns.Count > 0;
+
+    /// <summary>True when an existing step in the sequence is selected for live editing.</summary>
+    public bool IsEditingStep =>
+        SelectedPatternIndex >= 0 && SelectedPatternIndex < ClickPatterns.Count;
+
+    /// <summary>Header text displayed in the step builder panel.</summary>
+    public string EditingStepHeaderText =>
+        IsEditingStep ? $"Editing Step #{SelectedPatternIndex + 1}" : "New Step";
+
+    /// <summary>Label for the primary screen capture button based on the selected action.</summary>
+    public string CaptureButtonText =>
+        IsDragSelected ? "Capture Drag (Start → End)" : "Capture Step Coordinate";
+
+    /// <summary>Label for the primary re-capture button while editing an existing step.</summary>
+    public string RecaptureButtonText =>
+        IsDragSelected
+            ? "Re-capture Drag (Start → End)"
+            : $"Re-capture Step #{SelectedPatternIndex + 1}";
+
+    /// <summary>Label for the manual coordinate submit button (Add vs. updating selected step).</summary>
+    public string ManualSubmitButtonText =>
+        IsEditingStep ? "Set Coords" : "Add Step";
+
+    /// <summary>Tooltip for the manual coordinate submit button.</summary>
+    public string ManualSubmitToolTip =>
+        IsEditingStep ? "Update (X, Y) of the selected step" : "Add manual (X, Y) step to sequence";
+
     /// <summary>
     /// True when the Mouse Button selector should be enabled.
     /// Drag action is restricted to the Left mouse button.
     /// </summary>
     public bool CanSelectMouseButton => !IsClicking && SelectedAction != ClickActionKind.Drag;
+
+    /// <summary>True when the selected step's coordinates can be re-captured on screen.</summary>
+    public bool CanRecaptureSelectedStep => !IsClicking && IsEditingStep;
+
+    /// <summary>True when current single-point action settings can be applied across all steps.</summary>
+    public bool CanApplyToAllSteps =>
+        !IsClicking && ClickPatterns.Count > 0 && SelectedAction != ClickActionKind.Drag;
 
     /// <summary>
     /// True when human-like movement is active and the configured minimum interval is below the warning threshold,
@@ -248,14 +296,14 @@ public partial class MainViewModel : ViewModelBase
         {
             var saved = _settingsStore.Load();
 
-            ApplyClickAndMovementValues(saved);
+            ApplyClickAndMovementValues(saved, resetStepBuilderToDefaults: true);
 
             ClickPatterns.Clear();
-            if (saved.Pattern is { Count: > 0 })
+            if (saved.Steps is { Length: > 0 })
             {
-                foreach (var coord in saved.Pattern)
+                foreach (var step in saved.Steps)
                 {
-                    ClickPatterns.Add(coord);
+                    ClickPatterns.Add(step);
                 }
             }
 
@@ -271,8 +319,9 @@ public partial class MainViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Resets click interval, repetitions, button/action, hold duration, jitter, and human movement
-    /// back to factory defaults while preserving the user's coordinate pattern and General preferences.
+    /// Resets click interval, repetitions, button/action, hold duration, step repeat/delay,
+    /// jitter, and human movement back to factory defaults while preserving the user's step sequence
+    /// and General preferences.
     /// </summary>
     public void RestoreDefaultSettings()
     {
@@ -282,7 +331,7 @@ public partial class MainViewModel : ViewModelBase
         _isLoadingSettings = true;
         try
         {
-            ApplyClickAndMovementValues(defaults);
+            ApplyClickAndMovementValues(defaults, resetStepBuilderToDefaults: true);
         }
         finally
         {
@@ -292,11 +341,11 @@ public partial class MainViewModel : ViewModelBase
 
         SaveCurrentSettings();
         _logger.LogInformation(
-            "Restored default click and movement settings (preserved {PatternCount} coordinate(s))",
+            "Restored default click and movement settings (preserved {StepCount} step(s))",
             ClickPatterns.Count);
     }
 
-    private void ApplyClickAndMovementValues(AppSettings source)
+    private void ApplyClickAndMovementValues(AppSettings source, bool resetStepBuilderToDefaults = false)
     {
         MinIntervalMs = SettingLimits.ClampIntervalMs(source.MinIntervalMs);
         MaxIntervalMs = SettingLimits.ClampMaxIntervalMs(source.MaxIntervalMs, MinIntervalMs);
@@ -307,9 +356,24 @@ public partial class MainViewModel : ViewModelBase
         }
 
         Repetitions = SettingLimits.ClampRepetitions(source.Repetitions);
-        SelectedAction = source.Action;
-        SelectedButton = source.Action == ClickActionKind.Drag ? MouseButtonKind.Left : source.Button;
-        HoldMs = SettingLimits.ClampHoldMs(source.HoldMs);
+
+        if (resetStepBuilderToDefaults)
+        {
+            SelectedAction = ClickActionKind.Click;
+            SelectedButton = MouseButtonKind.Left;
+            HoldMs = SettingLimits.ClampHoldMs(200);
+            StepRepeatCount = 1;
+            StepDelayAfterMs = 0;
+        }
+        else
+        {
+            SelectedAction = source.Action;
+            SelectedButton = source.Action == ClickActionKind.Drag ? MouseButtonKind.Left : source.Button;
+            HoldMs = SettingLimits.ClampHoldMs(source.HoldMs);
+            StepRepeatCount = SettingLimits.ClampStepRepeatCount(source.StepRepeatCount);
+            StepDelayAfterMs = SettingLimits.ClampStepDelayAfterMs(source.StepDelayAfterMs);
+        }
+
         JitterPx = SettingLimits.ClampJitterPx(source.JitterPx);
         HumanMovement = source.HumanMovement;
         MovementSpeed = source.MovementSpeed;
@@ -319,12 +383,16 @@ public partial class MainViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(IsHoldSelected));
         OnPropertyChanged(nameof(IsDragSelected));
+        OnPropertyChanged(nameof(IsManualCoordinateEntryVisible));
+        OnPropertyChanged(nameof(CaptureButtonText));
+        OnPropertyChanged(nameof(RecaptureButtonText));
         OnPropertyChanged(nameof(CanSelectMouseButton));
+        OnPropertyChanged(nameof(CanApplyToAllSteps));
         OnPropertyChanged(nameof(IsShortIntervalWarningVisible));
     }
 
     /// <summary>
-    /// Saves the current UI settings and coordinate pattern to disk.
+    /// Saves the current UI settings and step sequence to disk.
     /// Called automatically when starting the autoclicker, changing preferences, and closing the main window.
     /// </summary>
     public void SaveCurrentSettings()
@@ -332,7 +400,6 @@ public partial class MainViewModel : ViewModelBase
         if (_isLoadingSettings) return;
 
         var settings = new AppSettings(
-            Version: 1,
             MinIntervalMs: MinIntervalMs,
             MaxIntervalMs: MaxIntervalMs,
             RandomizeInterval: RandomizeInterval,
@@ -340,10 +407,12 @@ public partial class MainViewModel : ViewModelBase
             Button: SelectedButton,
             Action: SelectedAction,
             HoldMs: HoldMs,
+            StepRepeatCount: StepRepeatCount,
+            StepDelayAfterMs: StepDelayAfterMs,
             JitterPx: JitterPx,
             HumanMovement: HumanMovement,
             MovementSpeed: MovementSpeed,
-            Pattern: [.. ClickPatterns],
+            Steps: [.. ClickPatterns],
             Theme: Settings.Theme,
             StartDelaySeconds: Settings.StartDelaySeconds,
             AlwaysOnTop: Settings.AlwaysOnTop);
@@ -354,16 +423,78 @@ public partial class MainViewModel : ViewModelBase
     // ─── Pattern Management Commands ───────────────────────────────────
 
     [RelayCommand]
+    private void DeselectStep()
+    {
+        if (SelectedPatternIndex != -1)
+        {
+            SelectedPatternIndex = -1;
+        }
+    }
+
+    [RelayCommand]
     private async Task CaptureCoordinateAsync()
     {
+        if (IsClicking) return;
+
         ActiveDialog = null;
         try
         {
-            var coordinate = await _coordinatePicker.PickCoordinateAsync();
-            if (coordinate is { } picked)
+            var screens = _screenBoundsProvider.GetScreens();
+            ClickStep candidate;
+
+            if (SelectedAction == ClickActionKind.Drag)
             {
-                AddCoordinateToPattern(picked.X, picked.Y);
+                var dragCoords = await _coordinatePicker.PickDragCoordinatesAsync();
+                if (dragCoords is not { } pickedDrag)
+                {
+                    return;
+                }
+
+                candidate = new ClickStep(
+                    X: pickedDrag.Start.StartX,
+                    Y: pickedDrag.Start.StartY,
+                    Action: ClickActionKind.Drag,
+                    Button: MouseButtonKind.Left,
+                    EndX: pickedDrag.End.EndX,
+                    EndY: pickedDrag.End.EndY,
+                    HoldMs: HoldMs,
+                    RepeatCount: StepRepeatCount,
+                    DelayAfterMs: StepDelayAfterMs);
             }
+            else
+            {
+                var coordinate = await _coordinatePicker.PickCoordinateAsync();
+                if (coordinate is not { } picked)
+                {
+                    return;
+                }
+
+                candidate = new ClickStep(
+                    X: picked.X,
+                    Y: picked.Y,
+                    Action: SelectedAction,
+                    Button: SelectedButton,
+                    EndX: null,
+                    EndY: null,
+                    HoldMs: HoldMs,
+                    RepeatCount: StepRepeatCount,
+                    DelayAfterMs: StepDelayAfterMs);
+            }
+
+            var validation = AutoclickerValidator.ValidateCandidateStep(
+                candidate,
+                [.. ClickPatterns],
+                editingIndex: null,
+                screens,
+                singleMonitorOnly: _hotkeyListener.RequiresManualSetup,
+                validateManualBounds: false);
+            if (!validation.IsValid)
+            {
+                HandleValidationFailure(validation);
+                return;
+            }
+
+            AppendNewStep(candidate);
         }
         catch (Exception ex)
         {
@@ -373,34 +504,203 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void AddManualCoordinate()
+    private async Task RecaptureSelectedStepAsync()
     {
-        if (IsClicking) return;
+        if (IsClicking || !IsEditingStep) return;
 
-        var validation = AutoclickerValidator.ValidateManualCoordinate(
-            ManualX,
-            ManualY,
-            _screenBoundsProvider.GetScreens());
+        int index = SelectedPatternIndex;
+        ClickStep current = ClickPatterns[index];
+        ActiveDialog = null;
+
+        try
+        {
+            var screens = _screenBoundsProvider.GetScreens();
+            ClickStep updated;
+
+            if (current.Action == ClickActionKind.Drag)
+            {
+                var dragCoords = await _coordinatePicker.PickDragCoordinatesAsync();
+                if (dragCoords is not { } pickedDrag)
+                {
+                    return;
+                }
+
+                updated = current with
+                {
+                    X = pickedDrag.Start.StartX,
+                    Y = pickedDrag.Start.StartY,
+                    EndX = pickedDrag.End.EndX,
+                    EndY = pickedDrag.End.EndY
+                };
+            }
+            else
+            {
+                var coordinate = await _coordinatePicker.PickCoordinateAsync();
+                if (coordinate is not { } picked)
+                {
+                    return;
+                }
+
+                updated = current with
+                {
+                    X = picked.X,
+                    Y = picked.Y,
+                    EndX = null,
+                    EndY = null
+                };
+            }
+
+            var validation = AutoclickerValidator.ValidateCandidateStep(
+                updated,
+                [.. ClickPatterns],
+                editingIndex: index,
+                screens,
+                singleMonitorOnly: _hotkeyListener.RequiresManualSetup,
+                validateManualBounds: false);
+            if (!validation.IsValid)
+            {
+                HandleValidationFailure(validation);
+                return;
+            }
+
+            ReplaceStepPreservingSelection(index, updated);
+
+            if (updated.Action != ClickActionKind.Drag)
+            {
+                ManualX = updated.X ?? 0;
+                ManualY = updated.Y ?? 0;
+            }
+
+            _logger.LogInformation(
+                "Re-captured coordinates for step #{StepNumber}: {CoordinatesSummary}",
+                index + 1,
+                updated.CoordinatesSummary);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Step coordinate re-capture failed");
+            ShowWarning("Coordinate Capture Failed", ex.Message);
+        }
+    }
+
+    [RelayCommand]
+    private void SubmitManualCoordinates()
+    {
+        if (IsClicking || SelectedAction == ClickActionKind.Drag) return;
+
+        int? editingIndex = IsEditingStep ? SelectedPatternIndex : null;
+        var candidate = new ClickStep(
+            X: ManualX,
+            Y: ManualY,
+            Action: SelectedAction,
+            Button: SelectedButton,
+            EndX: null,
+            EndY: null,
+            HoldMs: HoldMs,
+            RepeatCount: StepRepeatCount,
+            DelayAfterMs: StepDelayAfterMs);
+
+        var validation = AutoclickerValidator.ValidateCandidateStep(
+            candidate,
+            [.. ClickPatterns],
+            editingIndex,
+            _screenBoundsProvider.GetScreens(),
+            singleMonitorOnly: _hotkeyListener.RequiresManualSetup,
+            validateManualBounds: true);
         if (!validation.IsValid)
         {
             HandleValidationFailure(validation);
             return;
         }
 
-        AddCoordinateToPattern(ManualX, ManualY);
+        if (editingIndex is { } idx)
+        {
+            ReplaceStepPreservingSelection(idx, candidate);
+            _logger.LogInformation(
+                "Updated manual coordinates for step #{StepNumber} to ({X}, {Y})",
+                idx + 1,
+                ManualX,
+                ManualY);
+        }
+        else
+        {
+            AppendNewStep(candidate);
+        }
     }
 
-    private void AddCoordinateToPattern(int x, int y)
+    [RelayCommand]
+    private void ApplyToAllSteps()
     {
-        ClickPatterns.Add(new Coordinate(x, y));
-        int addedIndex = ClickPatterns.Count - 1;
-        SelectedPatternIndex = addedIndex;
-        CoordinateAdded?.Invoke(this, addedIndex);
+        if (IsClicking || ClickPatterns.Count == 0 || SelectedAction == ClickActionKind.Drag)
+        {
+            return;
+        }
+
+        int selectedIndex = SelectedPatternIndex;
+        _isUpdatingSelectedStep = true;
+        try
+        {
+            for (int i = 0; i < ClickPatterns.Count; i++)
+            {
+                var existing = ClickPatterns[i];
+                bool wasDrag = existing.Action == ClickActionKind.Drag;
+
+                ClickPatterns[i] = new ClickStep(
+                    X: wasDrag ? null : existing.X,
+                    Y: wasDrag ? null : existing.Y,
+                    Action: SelectedAction,
+                    Button: SelectedButton,
+                    EndX: null,
+                    EndY: null,
+                    HoldMs: HoldMs,
+                    RepeatCount: StepRepeatCount,
+                    DelayAfterMs: StepDelayAfterMs);
+            }
+
+            if (selectedIndex >= 0 && selectedIndex < ClickPatterns.Count && SelectedPatternIndex != selectedIndex)
+            {
+                SelectedPatternIndex = selectedIndex;
+            }
+        }
+        finally
+        {
+            _isUpdatingSelectedStep = false;
+        }
+
+        if (selectedIndex >= 0 && selectedIndex < ClickPatterns.Count)
+        {
+            OnPropertyChanged(nameof(SelectedPatternIndex));
+            var selected = ClickPatterns[selectedIndex];
+            ManualX = selected.X ?? 0;
+            ManualY = selected.Y ?? 0;
+        }
+
+        RefreshPatternButtonsState();
         _logger.LogInformation(
-            "Added coordinate ({X}, {Y}) at index {Index} (Total={Count})",
-            x,
-            y,
-            addedIndex,
+            "Applied {Action} ({Button}, Repeat={RepeatCount}, DelayAfterMs={DelayAfterMs}) to all {Count} step(s)",
+            SelectedAction,
+            SelectedButton,
+            StepRepeatCount,
+            StepDelayAfterMs,
+            ClickPatterns.Count);
+    }
+
+    private void AppendNewStep(ClickStep step)
+    {
+        ClickPatterns.Add(step);
+        int addedIndex = ClickPatterns.Count - 1;
+        if (SelectedPatternIndex != -1)
+        {
+            SelectedPatternIndex = -1;
+        }
+
+        CoordinateAdded?.Invoke(this, addedIndex);
+        RefreshPatternButtonsState();
+        _logger.LogInformation(
+            "Added step #{StepNumber}: {ActionSummary} {CoordinatesSummary} (Total={Count})",
+            addedIndex + 1,
+            step.ActionSummary,
+            step.CoordinatesSummary,
             ClickPatterns.Count);
     }
 
@@ -414,7 +714,7 @@ public partial class MainViewModel : ViewModelBase
 
         if (removedCount > 0)
         {
-            _logger.LogInformation("Cleared coordinate pattern ({RemovedCount} coordinate(s) removed)", removedCount);
+            _logger.LogInformation("Cleared step sequence ({RemovedCount} step(s) removed)", removedCount);
         }
     }
 
@@ -443,10 +743,10 @@ public partial class MainViewModel : ViewModelBase
         ClickPatterns.RemoveAt(removedIndex);
 
         _logger.LogInformation(
-            "Removed coordinate ({X}, {Y}) at index {Index} (Remaining={Count})",
-            removed.X,
-            removed.Y,
-            removedIndex,
+            "Removed step #{StepNumber} ({ActionSummary} {CoordinatesSummary}, Remaining={Count})",
+            removedIndex + 1,
+            removed.ActionSummary,
+            removed.CoordinatesSummary,
             ClickPatterns.Count);
 
         if (ClickPatterns.Count == 0)
@@ -455,12 +755,14 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            SelectedPatternIndex = Math.Min(removedIndex, ClickPatterns.Count - 1);
+            int nextIndex = Math.Min(removedIndex, ClickPatterns.Count - 1);
+            SelectedPatternIndex = nextIndex;
+            SyncControlsFromSelectedStep(nextIndex);
         }
     }
 
     /// <summary>
-    /// Moves a coordinate inside <see cref="ClickPatterns"/> from <paramref name="fromIndex"/>
+    /// Moves a step inside <see cref="ClickPatterns"/> from <paramref name="fromIndex"/>
     /// to <paramref name="toIndex"/>. Used by both the Up/Down buttons and ListBox Drag &amp; Drop.
     /// </summary>
     public void MovePattern(int fromIndex, int toIndex)
@@ -482,9 +784,12 @@ public partial class MainViewModel : ViewModelBase
     {
         if (IsClicking) return;
 
+        ClickStep[] stepsSnapshot = [.. ClickPatterns];
+        var screens = _screenBoundsProvider.GetScreens();
+
         var preStartValidation = AutoclickerValidator.ValidatePreStart(
-            ClickPatterns,
-            SelectedAction,
+            stepsSnapshot,
+            screens,
             _hotkeyListener.RequiresManualSetup,
             _hotkeyListener.IsHotkeyConfigured);
         if (!preStartValidation.IsValid)
@@ -509,9 +814,24 @@ public partial class MainViewModel : ViewModelBase
         {
             await _inputSimulator.InitializeAsync();
 
-            // Verify that all pattern points fall inside the shared monitor (relevant on multi-monitor Wayland)
+            var targets = new List<(int X, int Y)>(stepsSnapshot.Length * 2);
+            for (int i = 0; i < stepsSnapshot.Length; i++)
+            {
+                var step = stepsSnapshot[i];
+                if (step.HasStartCoordinate)
+                {
+                    targets.Add((step.X!.Value, step.Y!.Value));
+                }
+
+                if (step.Action == ClickActionKind.Drag && step.HasEndCoordinate)
+                {
+                    targets.Add((step.EndX!.Value, step.EndY!.Value));
+                }
+            }
+
+            // Verify that all step points fall inside the shared monitor (relevant on multi-monitor Wayland)
             var targetValidation = AutoclickerValidator.ValidateSharedMonitorTargets(
-                _inputSimulator.ValidateTargets(ClickPatterns.Select(p => (p.X, p.Y))));
+                _inputSimulator.ValidateTargets(targets));
             if (!targetValidation.IsValid)
             {
                 HandleValidationFailure(targetValidation);
@@ -525,14 +845,9 @@ public partial class MainViewModel : ViewModelBase
                 MaxIntervalMs: MaxIntervalMs,
                 RandomizeInterval: RandomizeInterval,
                 Repetitions: Repetitions,
-                Button: SelectedButton,
-                Action: SelectedAction,
-                HoldMs: HoldMs,
                 JitterPx: JitterPx,
                 HumanMovement: HumanMovement,
                 MovementSpeed: MovementSpeed);
-
-            var patternSnapshot = ClickPatterns.ToList();
 
             _clickCts?.Cancel();
             _clickCts?.Dispose();
@@ -546,7 +861,7 @@ public partial class MainViewModel : ViewModelBase
             countdownOverlay = Settings.StartDelaySeconds > 0 && mainWindow is not null
                 ? FullScreenCountdownOverlay.Create(
                     mainWindow,
-                    patternSnapshot,
+                    stepsSnapshot,
                     singleMonitorTargetOnly: _hotkeyListener.RequiresManualSetup,
                     onCancelRequested: StopAutoclick,
                     logger: _logger)
@@ -581,15 +896,12 @@ public partial class MainViewModel : ViewModelBase
             handedOffToBackgroundLoop = true;
 
             _logger.LogInformation(
-                "Starting autoclicker: Button={Button}, Action={Action}, Count={Count}, MinIntervalMs={MinIntervalMs}, MaxIntervalMs={MaxIntervalMs}, Randomize={RandomizeInterval}, Repetitions={Repetitions}, HoldMs={HoldMs}, JitterPx={JitterPx}, HumanMovement={HumanMovement}, Speed={MovementSpeed}",
-                settingsSnapshot.Button,
-                settingsSnapshot.Action,
-                patternSnapshot.Count,
+                "Starting autoclicker: Steps={StepCount}, MinIntervalMs={MinIntervalMs}, MaxIntervalMs={MaxIntervalMs}, Randomize={RandomizeInterval}, Repetitions={Repetitions}, JitterPx={JitterPx}, HumanMovement={HumanMovement}, Speed={MovementSpeed}",
+                stepsSnapshot.Length,
                 settingsSnapshot.MinIntervalMs,
                 settingsSnapshot.MaxIntervalMs,
                 settingsSnapshot.RandomizeInterval,
                 settingsSnapshot.Repetitions,
-                settingsSnapshot.HoldMs,
                 settingsSnapshot.JitterPx,
                 settingsSnapshot.HumanMovement,
                 settingsSnapshot.MovementSpeed);
@@ -598,7 +910,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 try
                 {
-                    await _clickEngine.RunAsync(patternSnapshot, settingsSnapshot, cts.Token);
+                    await _clickEngine.RunAsync(stepsSnapshot, settingsSnapshot, cts.Token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -622,6 +934,11 @@ public partial class MainViewModel : ViewModelBase
         {
             // Expected if the user cancels during the countdown or the brief hide-settle delay.
             _logger.LogInformation("Autoclick start canceled before background loop began");
+        }
+        catch (InputPermissionException ex)
+        {
+            _logger.LogWarning("Input permission not granted while starting autoclicker: {Title} - {Message}", ex.Title, ex.Message);
+            ShowWarning(ex.Title, ex.Message);
         }
         catch (Exception ex)
         {
@@ -736,24 +1053,11 @@ public partial class MainViewModel : ViewModelBase
         IsClicking = false;
         _hotkeyListener.StopListening();
 
-        if (mainWindow is not null && wasWindowVisible)
-        {
-            mainWindow.Show();
-
-            if (savedWindowState == WindowState.Maximized &&
-                mainWindow.WindowState != WindowState.Maximized)
-            {
-                mainWindow.WindowState = WindowState.Maximized;
-            }
-            else if (savedWindowState == WindowState.Normal &&
-                     savedPosition is { } pos &&
-                     mainWindow.Position != pos)
-            {
-                mainWindow.Position = pos;
-            }
-
-            mainWindow.Activate();
-        }
+        WindowRestoreHelper.RestoreWindow(
+            mainWindow,
+            wasWindowVisible,
+            savedWindowState,
+            savedPosition);
     }
 
     private static Window? GetMainWindow()
@@ -897,14 +1201,81 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedActionChanged(ClickActionKind value)
     {
-        if (value == ClickActionKind.Drag && SelectedButton != MouseButtonKind.Left)
+        if (!_isSyncingStepSelection && value == ClickActionKind.Drag && SelectedButton != MouseButtonKind.Left)
         {
-            SelectedButton = MouseButtonKind.Left;
+            _isSyncingStepSelection = true;
+            try
+            {
+                SelectedButton = MouseButtonKind.Left;
+            }
+            finally
+            {
+                _isSyncingStepSelection = false;
+            }
         }
 
-        OnPropertyChanged(nameof(IsHoldSelected));
-        OnPropertyChanged(nameof(IsDragSelected));
-        OnPropertyChanged(nameof(CanSelectMouseButton));
+        NotifyComputedActionProperties();
+        ApplyLiveEditToSelectedStep();
+    }
+
+    partial void OnSelectedButtonChanged(MouseButtonKind value)
+    {
+        if (_isLoadingSettings || _isSyncingStepSelection) return;
+        ApplyLiveEditToSelectedStep();
+    }
+
+    partial void OnHoldMsChanged(int value)
+    {
+        if (_isLoadingSettings) return;
+
+        int clamped = SettingLimits.ClampHoldMs(value);
+        if (clamped != value)
+        {
+            OnPropertyChanged(nameof(HoldMs));
+            HoldMs = clamped;
+            return;
+        }
+
+        if (!_isSyncingStepSelection)
+        {
+            ApplyLiveEditToSelectedStep();
+        }
+    }
+
+    partial void OnStepRepeatCountChanged(int value)
+    {
+        if (_isLoadingSettings) return;
+
+        int clamped = SettingLimits.ClampStepRepeatCount(value);
+        if (clamped != value)
+        {
+            OnPropertyChanged(nameof(StepRepeatCount));
+            StepRepeatCount = clamped;
+            return;
+        }
+
+        if (!_isSyncingStepSelection)
+        {
+            ApplyLiveEditToSelectedStep();
+        }
+    }
+
+    partial void OnStepDelayAfterMsChanged(int value)
+    {
+        if (_isLoadingSettings) return;
+
+        int clamped = SettingLimits.ClampStepDelayAfterMs(value);
+        if (clamped != value)
+        {
+            OnPropertyChanged(nameof(StepDelayAfterMs));
+            StepDelayAfterMs = clamped;
+            return;
+        }
+
+        if (!_isSyncingStepSelection)
+        {
+            ApplyLiveEditToSelectedStep();
+        }
     }
 
     partial void OnHumanMovementChanged(bool value)
@@ -914,6 +1285,16 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedPatternIndexChanged(int value)
     {
+        if (_isUpdatingSelectedStep)
+        {
+            return;
+        }
+
+        if (value >= 0 && value < ClickPatterns.Count)
+        {
+            SyncControlsFromSelectedStep(value);
+        }
+
         RefreshPatternButtonsState();
     }
 
@@ -924,11 +1305,120 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanSelectMouseButton));
     }
 
+    private void SyncControlsFromSelectedStep(int index)
+    {
+        if (index < 0 || index >= ClickPatterns.Count)
+        {
+            return;
+        }
+
+        var step = ClickPatterns[index];
+        _isSyncingStepSelection = true;
+        try
+        {
+            SelectedAction = step.Action;
+            SelectedButton = step.EffectiveButton;
+            HoldMs = step.EffectiveHoldMs;
+            StepRepeatCount = step.EffectiveRepeatCount;
+            StepDelayAfterMs = step.EffectiveDelayAfterMs;
+
+            if (step.Action != ClickActionKind.Drag)
+            {
+                ManualX = step.X ?? 0;
+                ManualY = step.Y ?? 0;
+            }
+        }
+        finally
+        {
+            _isSyncingStepSelection = false;
+        }
+
+        NotifyComputedActionProperties();
+    }
+
+    private void ApplyLiveEditToSelectedStep()
+    {
+        if (_isLoadingSettings || _isSyncingStepSelection || _isUpdatingSelectedStep || !IsEditingStep)
+        {
+            return;
+        }
+
+        int index = SelectedPatternIndex;
+        ClickStep current = ClickPatterns[index];
+
+        bool geometryChanged = (current.Action == ClickActionKind.Drag) != (SelectedAction == ClickActionKind.Drag);
+        int? x = geometryChanged ? null : current.X;
+        int? y = geometryChanged ? null : current.Y;
+        int? endX = geometryChanged || SelectedAction != ClickActionKind.Drag ? null : current.EndX;
+        int? endY = geometryChanged || SelectedAction != ClickActionKind.Drag ? null : current.EndY;
+
+        if (geometryChanged)
+        {
+            ManualX = 0;
+            ManualY = 0;
+        }
+
+        MouseButtonKind effectiveButton = SelectedAction == ClickActionKind.Drag
+            ? MouseButtonKind.Left
+            : SelectedButton;
+
+        var updated = new ClickStep(
+            X: x,
+            Y: y,
+            Action: SelectedAction,
+            Button: effectiveButton,
+            EndX: endX,
+            EndY: endY,
+            HoldMs: HoldMs,
+            RepeatCount: StepRepeatCount,
+            DelayAfterMs: StepDelayAfterMs);
+
+        if (updated != current)
+        {
+            ReplaceStepPreservingSelection(index, updated);
+        }
+    }
+
+    private void ReplaceStepPreservingSelection(int index, ClickStep updatedStep)
+    {
+        bool restoreSelection = SelectedPatternIndex == index;
+        _isUpdatingSelectedStep = true;
+        try
+        {
+            ClickPatterns[index] = updatedStep;
+            if (restoreSelection && SelectedPatternIndex != index)
+            {
+                SelectedPatternIndex = index;
+            }
+        }
+        finally
+        {
+            _isUpdatingSelectedStep = false;
+        }
+
+        if (restoreSelection)
+        {
+            OnPropertyChanged(nameof(SelectedPatternIndex));
+        }
+
+        RefreshPatternButtonsState();
+    }
+
     private void RefreshPatternButtonsState()
     {
+        OnPropertyChanged(nameof(HasSteps));
+        OnPropertyChanged(nameof(SequenceCountText));
+        OnPropertyChanged(nameof(CanClearSteps));
         OnPropertyChanged(nameof(CanMovePatternUp));
         OnPropertyChanged(nameof(CanMovePatternDown));
         OnPropertyChanged(nameof(CanRemoveSelectedPattern));
+        OnPropertyChanged(nameof(IsEditingStep));
+        OnPropertyChanged(nameof(EditingStepHeaderText));
+        OnPropertyChanged(nameof(RecaptureButtonText));
+        OnPropertyChanged(nameof(ManualSubmitButtonText));
+        OnPropertyChanged(nameof(ManualSubmitToolTip));
+        OnPropertyChanged(nameof(CanRecaptureSelectedStep));
+        OnPropertyChanged(nameof(CanApplyToAllSteps));
     }
 
     /// <summary>Updates CanStartAutoclick based on current state.</summary>

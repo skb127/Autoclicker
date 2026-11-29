@@ -61,7 +61,7 @@ public sealed class SettingsStoreLoggingTests : IDisposable
         // Assert
         Assert.Equal(new AppSettings().MinIntervalMs, loaded.MinIntervalMs);
         Assert.Equal(new AppSettings().MaxIntervalMs, loaded.MaxIntervalMs);
-        Assert.Null(loaded.Pattern);
+        Assert.Null(loaded.Steps);
 
         string logContents = ReadCombinedLogs(logDir);
         Assert.Contains("[WRN]", logContents, StringComparison.Ordinal);
@@ -107,7 +107,6 @@ public sealed class SettingsStoreLoggingTests : IDisposable
         string settingsPath = Path.Combine(_tempRoot, "settings.json");
         string logDir = Path.Combine(_tempRoot, "logs");
         var expected = new AppSettings(
-            Version: 1,
             MinIntervalMs: 250,
             MaxIntervalMs: 600,
             RandomizeInterval: true,
@@ -115,10 +114,17 @@ public sealed class SettingsStoreLoggingTests : IDisposable
             Button: MouseButtonKind.Right,
             Action: ClickActionKind.Hold,
             HoldMs: 350,
+            StepRepeatCount: 2,
+            StepDelayAfterMs: 150,
             JitterPx: 4,
             HumanMovement: true,
             MovementSpeed: MovementSpeedKind.Fast,
-            Pattern: [new Coordinate(100, 200), new Coordinate(300, 400)],
+            Steps:
+            [
+                new ClickStep(100, 200, ClickActionKind.Click, MouseButtonKind.Right, RepeatCount: 1, DelayAfterMs: 250),
+                new ClickStep(300, 400, ClickActionKind.Drag, MouseButtonKind.Left, EndX: 500, EndY: 600, RepeatCount: 1, DelayAfterMs: 0),
+                new ClickStep(150, 250, ClickActionKind.Hold, MouseButtonKind.Middle, HoldMs: 450, RepeatCount: 3, DelayAfterMs: 100)
+            ],
             Theme: ThemePreference.Dark,
             StartDelaySeconds: 3,
             AlwaysOnTop: true);
@@ -138,7 +144,6 @@ public sealed class SettingsStoreLoggingTests : IDisposable
         }
 
         // Assert
-        Assert.Equal(expected.Version, loaded.Version);
         Assert.Equal(expected.MinIntervalMs, loaded.MinIntervalMs);
         Assert.Equal(expected.MaxIntervalMs, loaded.MaxIntervalMs);
         Assert.Equal(expected.RandomizeInterval, loaded.RandomizeInterval);
@@ -146,11 +151,13 @@ public sealed class SettingsStoreLoggingTests : IDisposable
         Assert.Equal(expected.Button, loaded.Button);
         Assert.Equal(expected.Action, loaded.Action);
         Assert.Equal(expected.HoldMs, loaded.HoldMs);
+        Assert.Equal(expected.StepRepeatCount, loaded.StepRepeatCount);
+        Assert.Equal(expected.StepDelayAfterMs, loaded.StepDelayAfterMs);
         Assert.Equal(expected.JitterPx, loaded.JitterPx);
         Assert.Equal(expected.HumanMovement, loaded.HumanMovement);
         Assert.Equal(expected.MovementSpeed, loaded.MovementSpeed);
-        Assert.NotNull(loaded.Pattern);
-        Assert.Equal(expected.Pattern!, loaded.Pattern);
+        Assert.NotNull(loaded.Steps);
+        Assert.Equal(expected.Steps!, loaded.Steps);
         Assert.Equal(expected.Theme, loaded.Theme);
         Assert.Equal(expected.StartDelaySeconds, loaded.StartDelaySeconds);
         Assert.Equal(expected.AlwaysOnTop, loaded.AlwaysOnTop);
@@ -173,7 +180,6 @@ public sealed class SettingsStoreLoggingTests : IDisposable
             settingsPath,
             """
             {
-              "version": 1,
               "minIntervalMs": 300,
               "maxIntervalMs": 500,
               "randomizeInterval": true,
@@ -184,7 +190,7 @@ public sealed class SettingsStoreLoggingTests : IDisposable
               "jitterPx": 0,
               "humanMovement": false,
               "movementSpeed": "Normal",
-              "pattern": [{ "x": 10, "y": 20 }],
+              "steps": [{ "x": 10, "y": 20 }],
               "waylandHotkeyConfirmed": true
             }
             """);
@@ -205,7 +211,8 @@ public sealed class SettingsStoreLoggingTests : IDisposable
         // Assert
         Assert.Equal(300, loaded.MinIntervalMs);
         Assert.Equal(500, loaded.MaxIntervalMs);
-        Assert.Single(loaded.Pattern!);
+        Assert.Single(loaded.Steps!);
+        Assert.Equal(new ClickStep(10, 20), loaded.Steps![0]);
         Assert.Equal(ThemePreference.System, loaded.Theme);
         Assert.Equal(0, loaded.StartDelaySeconds);
         Assert.False(loaded.AlwaysOnTop);

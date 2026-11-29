@@ -47,6 +47,10 @@ public sealed class SettingsViewModelTests : IDisposable
         // Assert - Opened on Logs tab with verification banner active
         Assert.True(vm.IsOpen);
         Assert.Equal((int)SettingsTab.Logs, vm.SelectedTabIndex);
+        Assert.True(vm.IsLogsTabSelected);
+        Assert.False(vm.IsGeneralTabSelected);
+        Assert.Equal("Logs", vm.ActiveTabTitle);
+        Assert.True(vm.IsWaylandAttentionNeeded);
         Assert.True(vm.IsVerificationBannerVisible);
 
         // Act - Request restore defaults and close panel

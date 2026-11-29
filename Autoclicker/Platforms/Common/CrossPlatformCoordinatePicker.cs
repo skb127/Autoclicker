@@ -4,9 +4,12 @@ using System.Threading.Tasks;
 using Autoclicker.Platforms.Linux;
 using Autoclicker.Services;
 using Avalonia;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
@@ -17,9 +20,14 @@ namespace Autoclicker.Platforms.Common;
 
 public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
 {
-    // Brief delay after hiding MainWindow so the OS/compositor repaints the desktop
-    // underneath before the translucent capture overlays appear.
-    private const int HideSettleDelayMs = 120;
+    private const string SinglePointBannerText =
+        "⊕ Click anywhere to capture coordinate  ·  Right-click or ESC to cancel";
+
+    private const string DragPhase1BannerText =
+        "⊕ (1/2) Click DRAG START point  ·  Right-click or ESC to cancel";
+
+    private const string DragPhase2BannerText =
+        "⊕ (2/2) Click DRAG END point  ·  Right-click or ESC to cancel";
 
     private readonly ILogger<CrossPlatformCoordinatePicker> _logger;
 
@@ -28,7 +36,30 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
         _logger = logger ?? NullLogger<CrossPlatformCoordinatePicker>.Instance;
     }
 
-    public async Task<(int X, int Y)?> PickCoordinateAsync()
+    public Task<(int X, int Y)?> PickCoordinateAsync()
+    {
+        return RunOverlayCaptureAsync<(int X, int Y)>(
+            (screen, tcs, _, _) => CreateSinglePointOverlayForScreen(screen, tcs, _logger),
+            "Starting coordinate capture across {ScreenCount} screen(s)");
+    }
+
+    public Task<((int StartX, int StartY) Start, (int EndX, int EndY) End)?> PickDragCoordinatesAsync()
+    {
+        var state = new DragCaptureState();
+        return RunOverlayCaptureAsync<((int StartX, int StartY) Start, (int EndX, int EndY) End)>(
+            (screen, tcs, bannerBlocks, _) =>
+                CreateDragOverlayForScreen(screen, tcs, state, bannerBlocks, _logger),
+            "Starting drag coordinate capture across {ScreenCount} screen(s)");
+    }
+
+    // Milliseconds to wait after hiding MainWindow so the compositor repaints
+    // the desktop before overlay windows appear on top of it.
+    private const int HideSettleDelayMs = 120;
+
+    private async Task<TResult?> RunOverlayCaptureAsync<TResult>(
+        Func<Screen?, TaskCompletionSource<TResult?>, List<TextBlock>, ILogger<CrossPlatformCoordinatePicker>, Window>
+            createOverlay,
+        string startLogTemplate) where TResult : struct
     {
         var mainWindow = GetMainWindow();
         // Enumerate screens before hiding MainWindow so screen metadata remains accessible.
@@ -40,18 +71,49 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             ? mainWindow.Position
             : null;
 
-        var tcs = new TaskCompletionSource<(int X, int Y)?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<TResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var overlayWindows = new List<Window>();
+        var bannerBlocks = new List<TextBlock>();
+        Window? focusProxy = null;
         IDisposable? keyboardFocusLease = null;
         bool isClosingAll = false;
+
+        PixelPoint? focusProxyPosition = X11OverlayWindowHelper.ResolveFocusProxyPosition(screens, mainWindow);
+
+        void CancelWithEscape(string source)
+        {
+            if (tcs.TrySetResult(null))
+            {
+                _logger.LogInformation("Coordinate capture canceled by user (Escape via {Source})", source);
+            }
+        }
+
+        void CloseFocusProxy()
+        {
+            keyboardFocusLease?.Dispose();
+            keyboardFocusLease = null;
+
+            if (focusProxy is not null)
+            {
+                try
+                {
+                    focusProxy.Close();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to close coordinate picker focus-proxy window");
+                }
+
+                focusProxy = null;
+            }
+        }
 
         void CloseAllOverlays()
         {
             if (isClosingAll) return;
             isClosingAll = true;
 
-            keyboardFocusLease?.Dispose();
-            keyboardFocusLease = null;
+            CloseFocusProxy();
 
             foreach (var win in overlayWindows)
             {
@@ -68,8 +130,11 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
 
         try
         {
-            _logger.LogInformation("Starting coordinate capture across {ScreenCount} screen(s)", screens.Count);
+            _logger.LogInformation(startLogTemplate, screens.Count);
 
+            // IMPORTANT: Hide MainWindow BEFORE showing overlays so the compositor repaints
+            // the desktop background. Without this settle delay the overlay windows appear
+            // over the application chrome instead of the bare desktop.
             if (mainWindow is not null && wasMainWindowVisible)
             {
                 mainWindow.Hide();
@@ -80,55 +145,61 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             {
                 foreach (var screen in screens)
                 {
-                    var window = CreateOverlayForScreen(screen, tcs, _logger);
-                    overlayWindows.Add(window);
+                    overlayWindows.Add(createOverlay(screen, tcs, bannerBlocks, _logger));
                 }
             }
             else
             {
                 // Fallback if screen enumeration is unavailable
-                var fallbackWindow = CreateOverlayForScreen(null, tcs, _logger);
-                overlayWindows.Add(fallbackWindow);
+                overlayWindows.Add(createOverlay(null, tcs, bannerBlocks, _logger));
             }
+
+            // On Linux/XWayland, keep an invisible 1x1 managed window mapped underneath the
+            // override-redirect overlays so the Wayland compositor retains wl_keyboard focus
+            // on XWayland and delivers Escape presses.
+            focusProxy = X11OverlayWindowHelper.CreateAndShowManagedFocusProxy(
+                focusProxyPosition,
+                () => CancelWithEscape("focus proxy"),
+                _logger);
 
             foreach (var window in overlayWindows)
             {
                 window.Show();
             }
 
-            // Activate and focus the first overlay window so Escape is captured immediately
+            // Allow XWayland/COSMIC to map the windows before raising overlays above the proxy
+            // and assigning X11 input focus.
             if (overlayWindows.Count > 0)
             {
-                overlayWindows[0].Activate();
-                overlayWindows[0].Focus();
-                keyboardFocusLease = X11OverlayWindowHelper.AcquireKeyboardFocus(overlayWindows[0], _logger);
+                await Task.Delay(80);
+                if (focusProxy is not null)
+                {
+                    keyboardFocusLease = X11OverlayWindowHelper.AcquireKeyboardFocus(
+                        overlayWindows,
+                        focusProxy,
+                        _logger,
+                        onEscapePressed: () => CancelWithEscape("X11 keymap"));
+                }
+                else
+                {
+                    overlayWindows[0].Activate();
+                    overlayWindows[0].Focus();
+                }
             }
 
             return await tcs.Task;
         }
         finally
         {
-            // Restore and activate MainWindow before closing the overlays so the OS
-            // preserves foreground-activation permission for this process, then re-activate
-            // once the topmost overlays are gone.
-            if (mainWindow is not null && wasMainWindowVisible)
-            {
-                mainWindow.Show();
+            // Close the managed focus-proxy first so COSMIC doesn't shift MainWindow away from it,
+            // while keeping the override-redirect overlays briefly open until MainWindow is restored.
+            CloseFocusProxy();
 
-                if (savedWindowState == WindowState.Maximized &&
-                    mainWindow.WindowState != WindowState.Maximized)
-                {
-                    mainWindow.WindowState = WindowState.Maximized;
-                }
-                else if (savedWindowState == WindowState.Normal &&
-                         savedPosition is { } pos &&
-                         mainWindow.Position != pos)
-                {
-                    mainWindow.Position = pos;
-                }
-
-                mainWindow.Activate();
-            }
+            WindowRestoreHelper.RestoreWindow(
+                mainWindow,
+                wasMainWindowVisible,
+                savedWindowState,
+                savedPosition);
 
             CloseAllOverlays();
 
@@ -139,10 +210,147 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
         }
     }
 
-    private static Window CreateOverlayForScreen(
+    private static Window CreateSinglePointOverlayForScreen(
         Screen? screen,
         TaskCompletionSource<(int X, int Y)?> tcs,
         ILogger<CrossPlatformCoordinatePicker> logger)
+    {
+        var (overlayWindow, _, _, liveBadge, liveCoordText) =
+            BuildBaseOverlayWindow(screen, SinglePointBannerText, logger);
+
+        AttachSharedPointerAndKeyboardHandlers(
+            overlayWindow,
+            liveBadge,
+            liveCoordText,
+            tcs,
+            onLeftClick: (localPos, screenPoint) =>
+            {
+                logger.LogInformation(
+                    "Coordinate picked at ({X}, {Y}) on screen {ScreenName} (Bounds={Bounds}, Scaling={Scaling}, Transparency={ActualTransparency})",
+                    screenPoint.X,
+                    screenPoint.Y,
+                    screen?.DisplayName ?? "Fallback",
+                    screen?.Bounds,
+                    screen?.Scaling,
+                    overlayWindow.ActualTransparencyLevel);
+
+                tcs.TrySetResult((screenPoint.X, screenPoint.Y));
+            },
+            logger: logger);
+
+        return overlayWindow;
+    }
+
+    private static Window CreateDragOverlayForScreen(
+        Screen? screen,
+        TaskCompletionSource<((int StartX, int StartY) Start, (int EndX, int EndY) End)?> tcs,
+        DragCaptureState state,
+        List<TextBlock> bannerBlocks,
+        ILogger<CrossPlatformCoordinatePicker> logger)
+    {
+        var (overlayWindow, bannerText, canvas, liveBadge, liveCoordText) =
+            BuildBaseOverlayWindow(screen, DragPhase1BannerText, logger);
+
+        bannerBlocks.Add(bannerText);
+
+        var originMarker = new Ellipse
+        {
+            Width = 12,
+            Height = 12,
+            Stroke = Brushes.Orange,
+            StrokeThickness = 2.5,
+            Fill = new SolidColorBrush(Color.FromArgb(140, 255, 165, 0)),
+            IsVisible = false,
+            IsHitTestVisible = false
+        };
+
+        var guideLine = new Line
+        {
+            Stroke = Brushes.Orange,
+            StrokeThickness = 2,
+            StrokeDashArray = new AvaloniaList<double> { 4, 3 },
+            IsVisible = false,
+            IsHitTestVisible = false
+        };
+
+        canvas.Children.Insert(0, guideLine);
+        canvas.Children.Insert(1, originMarker);
+
+        Point? localStartOnThisWindow = null;
+
+        overlayWindow.PointerMoved += (_, e) =>
+        {
+            if (localStartOnThisWindow is not null)
+            {
+                var localPos = e.GetPosition(overlayWindow);
+                guideLine.EndPoint = localPos;
+                guideLine.IsVisible = true;
+            }
+        };
+
+        overlayWindow.PointerExited += (_, _) => { guideLine.IsVisible = false; };
+
+        AttachSharedPointerAndKeyboardHandlers(
+            overlayWindow,
+            liveBadge,
+            liveCoordText,
+            tcs,
+            onLeftClick: (localPos, screenPoint) =>
+            {
+                if (state.CapturedStart is null)
+                {
+                    state.CapturedStart = (screenPoint.X, screenPoint.Y);
+                    localStartOnThisWindow = localPos;
+
+                    Canvas.SetLeft(originMarker, localPos.X - 6);
+                    Canvas.SetTop(originMarker, localPos.Y - 6);
+                    originMarker.IsVisible = true;
+
+                    guideLine.StartPoint = localPos;
+                    guideLine.EndPoint = localPos;
+                    guideLine.IsVisible = true;
+
+                    foreach (var block in bannerBlocks)
+                    {
+                        block.Text = DragPhase2BannerText;
+                    }
+
+                    logger.LogInformation(
+                        "Drag start picked at ({X}, {Y}) on screen {ScreenName}",
+                        screenPoint.X,
+                        screenPoint.Y,
+                        screen?.DisplayName ?? "Fallback");
+                }
+                else
+                {
+                    var start = state.CapturedStart.Value;
+                    var end = (screenPoint.X, screenPoint.Y);
+
+                    logger.LogInformation(
+                        "Drag end picked at ({EndX}, {EndY}) on screen {ScreenName} (Start=({StartX}, {StartY}))",
+                        end.X,
+                        end.Y,
+                        screen?.DisplayName ?? "Fallback",
+                        start.X,
+                        start.Y);
+
+                    tcs.TrySetResult((start, end));
+                }
+            },
+            logger: logger);
+
+        return overlayWindow;
+    }
+
+    private static (
+        Window OverlayWindow,
+        TextBlock BannerText,
+        Canvas OverlayCanvas,
+        Border LiveBadge,
+        TextBlock LiveCoordText) BuildBaseOverlayWindow(
+            Screen? screen,
+            string initialBannerText,
+            ILogger<CrossPlatformCoordinatePicker> logger)
     {
         var liveCoordText = new TextBlock
         {
@@ -164,6 +372,14 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             Child = liveCoordText
         };
 
+        var bannerText = new TextBlock
+        {
+            Text = initialBannerText,
+            Foreground = Brushes.White,
+            FontSize = 14,
+            FontWeight = FontWeight.Medium
+        };
+
         var banner = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(215, 24, 24, 28)),
@@ -175,13 +391,7 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
-            Child = new TextBlock
-            {
-                Text = "⊕ Click anywhere to capture coordinate  ·  Press ESC to cancel",
-                Foreground = Brushes.White,
-                FontSize = 14,
-                FontWeight = FontWeight.Medium
-            }
+            Child = bannerText
         };
 
         var canvas = new Canvas
@@ -196,6 +406,7 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
         {
             // Light translucent veil (#33000000) so the desktop remains visible underneath
             Background = new SolidColorBrush(Color.FromArgb(51, 0, 0, 0)),
+            Focusable = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
@@ -208,6 +419,7 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             Topmost = true,
             CanResize = false,
             ShowInTaskbar = false,
+            Focusable = true,
             TransparencyLevelHint =
             [
                 WindowTransparencyLevel.Transparent,
@@ -247,6 +459,17 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             overlayWindow.WindowState = WindowState.FullScreen;
         }
 
+        return (overlayWindow, bannerText, canvas, liveBadge, liveCoordText);
+    }
+
+    private static void AttachSharedPointerAndKeyboardHandlers<TResult>(
+        Window overlayWindow,
+        Border liveBadge,
+        TextBlock liveCoordText,
+        TaskCompletionSource<TResult?> tcs,
+        Action<Point, PixelPoint> onLeftClick,
+        ILogger<CrossPlatformCoordinatePicker> logger) where TResult : struct
+    {
         overlayWindow.PointerMoved += (_, e) =>
         {
             var localPos = e.GetPosition(overlayWindow);
@@ -260,10 +483,7 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
             Canvas.SetTop(liveBadge, localPos.Y + 16);
         };
 
-        overlayWindow.PointerExited += (_, _) =>
-        {
-            liveBadge.IsVisible = false;
-        };
+        overlayWindow.PointerExited += (_, _) => { liveBadge.IsVisible = false; };
 
         overlayWindow.PointerPressed += (_, e) =>
         {
@@ -278,30 +498,28 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
                 return;
             }
 
+            if (!props.IsLeftButtonPressed)
+            {
+                return;
+            }
+
             var localPos = e.GetPosition(overlayWindow);
             var screenPoint = overlayWindow.PointToScreen(localPos);
-
-            logger.LogInformation(
-                "Coordinate picked at ({X}, {Y}) on screen {ScreenName} (Bounds={Bounds}, Scaling={Scaling}, Transparency={ActualTransparency})",
-                screenPoint.X,
-                screenPoint.Y,
-                screen?.DisplayName ?? "Fallback",
-                screen?.Bounds,
-                screen?.Scaling,
-                overlayWindow.ActualTransparencyLevel);
-
-            tcs.TrySetResult((screenPoint.X, screenPoint.Y));
+            onLeftClick(localPos, screenPoint);
         };
 
-        overlayWindow.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
+        overlayWindow.AddHandler(
+            InputElement.KeyDownEvent,
+            (_, e) =>
             {
-                e.Handled = true;
-                logger.LogInformation("Coordinate capture canceled by user (Escape)");
-                tcs.TrySetResult(null);
-            }
-        };
+                if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    logger.LogInformation("Coordinate capture canceled by user (Escape)");
+                    tcs.TrySetResult(null);
+                }
+            },
+            RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
 
         overlayWindow.Closed += (_, _) =>
         {
@@ -310,8 +528,11 @@ public sealed class CrossPlatformCoordinatePicker : ICoordinatePicker
                 tcs.TrySetResult(null);
             }
         };
+    }
 
-        return overlayWindow;
+    private sealed class DragCaptureState
+    {
+        public (int X, int Y)? CapturedStart { get; set; }
     }
 
     private static Window? GetMainWindow()
