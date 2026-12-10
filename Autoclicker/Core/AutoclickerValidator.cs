@@ -51,7 +51,7 @@ public sealed record ValidationResult(
 public static class SettingLimits
 {
     public const int MinIntervalMs = 1;
-    public const int MaxIntervalMs = 60000;
+    public const int MaxIntervalMs = 300000;
     public const int DefaultRandomMaxStepMs = 50;
     public const int ShortIntervalWarningThresholdMs = 300;
 
@@ -65,7 +65,7 @@ public static class SettingLimits
     public const int MaxStepRepeatCount = 999;
 
     public const int MinStepDelayAfterMs = 0;
-    public const int MaxStepDelayAfterMs = 60000;
+    public const int MaxStepDelayAfterMs = 300000;
 
     public const int MinJitterPx = 0;
     public const int MaxJitterPx = 50;

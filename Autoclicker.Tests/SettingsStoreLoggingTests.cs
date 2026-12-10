@@ -4,7 +4,6 @@ using System.Linq;
 using Autoclicker.Core;
 using Autoclicker.Logging;
 using Autoclicker.Services;
-using Autoclicker.ViewModels;
 using Microsoft.Extensions.Logging;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
